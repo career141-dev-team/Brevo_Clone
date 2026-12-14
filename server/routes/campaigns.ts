@@ -7,6 +7,7 @@ import { dispatchCampaign, formatEmailWithDisplayName, normalizeEmailHtml, perso
 import { getCached, setCache, invalidateAnalyticsCache } from "../lib/analytics-cache.js";
 import { hostEmbeddedImages } from "../lib/embedded-images.js";
 import { checkEmailContent } from "../lib/content-check.js";
+import { reputationAlarm } from "../lib/send-limits.js";
 
 export const campaignsRouter = Router();
 const router = campaignsRouter;
@@ -198,6 +199,10 @@ router.put("/api/campaigns/:id", async (req, res) => {
   }
 });
 
+// Events a deleted campaign must not take with it: "sent" is what the daily/monthly limits count, and the other three
+// are why an address is never mailed again.
+const KEPT_EVENTS = ["sent", "bounced", "complained", "unsubscribed"] as const;
+
 // DELETE bulk campaigns
 router.delete("/api/campaigns/bulk", async (req, res) => {
   try {
@@ -212,9 +217,8 @@ router.delete("/api/campaigns/bulk", async (req, res) => {
     const live = await prisma.campaign.count({ where: { id: { in: campaignIds }, status: "sending" } });
     if (live > 0) return res.status(409).json({ error: `${live} of the selected campaigns ${live === 1 ? "is" : "are"} sending. Pause ${live === 1 ? "it" : "them"} first, then delete.` });
     
-    // "sent" rows are what the daily/monthly send limits count (send-limits.ts), so they stay, detached from the
-    // campaign; deleting them gave a deleted campaign's emails back to the limits. Everything else goes.
-    await prisma.emailEvent.updateMany({ where: { campaignId: { in: campaignIds }, eventType: "sent" }, data: { campaignId: null } });
+    // Some rows outlive the campaign, detached from it (KEPT_EVENTS). Everything else goes.
+    await prisma.emailEvent.updateMany({ where: { campaignId: { in: campaignIds }, eventType: { in: [...KEPT_EVENTS] } }, data: { campaignId: null } });
     await prisma.emailEvent.deleteMany({
       where: { campaignId: { in: campaignIds } },
     });
@@ -241,8 +245,7 @@ router.delete("/api/campaigns/:id", async (req, res) => {
     });
     if (!campaign) return res.status(404).json({ error: "Campaign not found" });
     if (campaign.status === "sending") return res.status(409).json({ error: "This campaign is sending. Pause it first, then delete it." });
-    // "sent" rows stay, detached, because the send limits count them (see the bulk delete above).
-    await prisma.emailEvent.updateMany({ where: { campaignId, eventType: "sent" }, data: { campaignId: null } });
+    await prisma.emailEvent.updateMany({ where: { campaignId, eventType: { in: [...KEPT_EVENTS] } }, data: { campaignId: null } });
     await prisma.emailEvent.deleteMany({
       where: { campaignId: campaignId },
     });
@@ -434,8 +437,8 @@ router.get("/api/campaigns/:id/progress", async (req, res) => {
     if (campaign.status === "paused") {
       if (stopReason?.error) pauseReason = `AWS stopped the send: ${stopReason.error}. Fix it in AWS, then press Resume.`;
       else if (counts.queued + counts.sent === 0 && campaign.scheduledAt) pauseReason = "The scheduled send couldn't start. Open the campaign and press Send to see why.";
-      else if ((await sendPlan()).monthlyLeft === 0) pauseReason = "This month's send limit is used up. Press Resume after the 1st.";
-      else pauseReason = "Paused by a person. Press Resume to continue.";
+      else pauseReason = (await reputationAlarm())
+        ?? ((await sendPlan()).monthlyLeft === 0 ? "This month's send limit is used up. Press Resume after the 1st." : "Paused by a person. Press Resume to continue.");
     }
     const wait = campaign.status === "sending" ? currentWait(campaignId) : null;
     res.json({
@@ -655,7 +658,7 @@ router.post("/api/campaigns/:id/send-test", async (req, res) => {
     const fromHeader = formatEmailWithDisplayName(fromName, fromEmail);
     const campaignAttachments = await extractAttachmentsFromHtml(html);
 
-    const testSubject = `[TEST] ${subject}`;
+    const testSubject = `[TEST] ${personalize(subject, { ...dbContact, email: cleanTestEmail }, unsubUrl, true)}`;
 
     if (campaignAttachments.length > 0) {
       const rawMimeBuffer = createRawMimeEmail({

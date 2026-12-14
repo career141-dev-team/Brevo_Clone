@@ -72,7 +72,13 @@ router.put("/:id", async (req: Request, res: Response) => {
       data.email = data.email.toLowerCase().trim();
     }
 
+    // Sends skip anyone with an unsubscribe, bounce or complaint on record. Setting a contact back to "subscribed" by
+    // hand is the deliberate way back in, so it clears that record. An ordinary save of a subscribed contact does not.
+    const before = data.status === "subscribed" ? await prisma.contact.findUnique({ where: { id }, select: { status: true, email: true } }) : null;
     const contact = await prisma.contact.update({ where: { id }, data });
+    if (before && before.status !== "subscribed") {
+      await prisma.emailEvent.deleteMany({ where: { email: before.email, eventType: { in: ["unsubscribed", "bounced", "complained"] } } });
+    }
     res.json(contact);
   } catch (err: any) {
     if (err?.code === "P2025") return res.status(404).json({ error: "Contact not found" });

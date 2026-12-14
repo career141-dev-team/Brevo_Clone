@@ -11,6 +11,27 @@ function readLimit(name: string, fallback: number): number {
 export const DAILY_SEND_LIMIT = readLimit("DAILY_SEND_LIMIT", 10000);
 export const MONTHLY_SEND_LIMIT = readLimit("MONTHLY_SEND_LIMIT", 50000);
 
+// SES reviews an account at 5% bounces or 0.1% complaints and pauses it at 10% / 0.5%, so the app stops itself first.
+// The minimum counts keep one bad address in a small send from stopping everything.
+export function reputationProblem(c: { sent: number; bounced: number; complained: number }): string | null {
+  const pct = (n: number) => `${((n / c.sent) * 100).toFixed(1)}%`;
+  if (c.sent >= 200 && c.bounced / c.sent > 0.04) {
+    return `Stopped to protect the sending account: ${c.bounced} of the last ${c.sent} emails bounced (${pct(c.bounced)}). Check the list, then Resume after 24 hours.`;
+  }
+  if (c.complained >= 3 && c.complained / Math.max(c.sent, 1) > 0.001) {
+    return `Stopped to protect the sending account: ${c.complained} people marked the last ${c.sent} emails as spam (${pct(c.complained)}). Check the list, then Resume after 24 hours.`;
+  }
+  return null;
+}
+
+/** The last 24 hours across all campaigns, as SES judges the account and not one campaign. */
+export async function reputationAlarm(now = new Date()): Promise<string | null> {
+  const since = new Date(now.getTime() - 86_400_000);
+  const count = (eventType: "sent" | "bounced" | "complained") => prisma.emailEvent.count({ where: { eventType, timestamp: { gte: since } } });
+  const [sent, bounced, complained] = await Promise.all([count("sent"), count("bounced"), count("complained")]);
+  return reputationProblem({ sent, bounced, complained });
+}
+
 export type SendUsage = { lastDay: number; thisMonth: number };
 
 // The team works in Colombo (UTC+05:30, no daylight saving); Railway's clock is UTC, which started the month 5.5h late.

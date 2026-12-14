@@ -6,12 +6,16 @@ import { sesClient, sesv2Client } from "./ses.js";
 import { injectTracking, makeUnsubscribeUrl } from "./tracking.js";
 import { hostEmbeddedImages } from "./embedded-images.js";
 import { checkEmailContent } from "./content-check.js";
-import { DAILY_SEND_LIMIT, MONTHLY_SEND_LIMIT, estimateFinish, remainingSends, sendUsage } from "./send-limits.js";
+import { DAILY_SEND_LIMIT, MONTHLY_SEND_LIMIT, estimateFinish, remainingSends, reputationAlarm, sendUsage } from "./send-limits.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const THROTTLE_ERRORS = ["TooManyRequestsException", "ThrottlingException", "Throttling"];
-const ACCOUNT_ERRORS = ["SendingPausedException", "AccountSuspendedException", "MailFromDomainNotVerifiedException"];
+// Nothing about the recipient: AWS is refusing us (paused, lost permission, bad keys, missing configuration set).
+const ACCOUNT_ERRORS = [
+  "SendingPausedException", "AccountSuspendedException", "MailFromDomainNotVerifiedException",
+  "AccessDeniedException", "UnrecognizedClientException", "InvalidSignatureException", "NotFoundException",
+];
 const QUOTA_WAIT_MS = Number(process.env.SEND_QUOTA_WAIT_MS) || 10 * 60_000;
 const PAGE_SECONDS = 10; // how much sending one recipient read covers; also how quickly a pause is noticed
 // SES v2 reports the rolling-24h cap as LimitExceededException ("Daily message quota exceeded"); v1 used Throttling.
@@ -65,7 +69,8 @@ type Person = {
 
 const escapeHtml = (v: string) => v.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
-export function personalize(template: string, c: Person, unsubUrl: string): string {
+/** `plain` is for the subject line: no HTML escaping, and no line breaks from imported values. */
+export function personalize(template: string, c: Person, unsubUrl: string, plain = false): string {
   const rawFirst = (c.firstName || "").trim();
   const rawLast = (c.lastName || "").trim();
   const rawFull = (c.fullName || "").trim();
@@ -82,7 +87,7 @@ export function personalize(template: string, c: Person, unsubUrl: string): stri
   // Single pass with a function replacer: contact values containing "$&" etc. can't be misread as patterns.
   // Contact fields come from imports, so they're escaped: a row can't inject links or markup into mail from our domain.
   return template.replace(/{{(first_name|last_name|full_name|company|designation|email|unsubscribe_url)}}/g, (_m, k) =>
-    k === "unsubscribe_url" ? vars[k] : escapeHtml(vars[k]),
+    k === "unsubscribe_url" ? vars[k] : plain ? vars[k].replace(/\s+/g, " ") : escapeHtml(vars[k]),
   );
 }
 
@@ -100,15 +105,9 @@ async function resolveAudience(campaign: any): Promise<{ contactId: number | nul
       // Look up contacts of ANY status so unsubscribed/bounced addresses stay suppressed instead of being treated as "unknown".
       const known = await prisma.contact.findMany({ where: { email: { in: wanted } }, select: { id: true, email: true, status: true, blocked: true } });
       const byEmail = new Map<string, { id: number; status: string; blocked: boolean }>(known.map((c: any) => [c.email.toLowerCase(), c]));
-      // Addresses with no contact row have no status, so past bounces/complaints are the only way to keep them suppressed.
-      const suppressedRows = await prisma.emailEvent.findMany({
-        where: { email: { in: wanted }, eventType: { in: ["bounced", "complained", "unsubscribed"] } },
-        select: { email: true },
-      });
-      const suppressed = new Set(suppressedRows.map((e: any) => e.email.toLowerCase()));
       for (const email of wanted) {
         const c = byEmail.get(email);
-        if ((c && (c.status !== "subscribed" || c.blocked)) || suppressed.has(email)) continue;
+        if (c && (c.status !== "subscribed" || c.blocked)) continue;
         out.set(email, { contactId: c?.id ?? null, email });
       }
     }
@@ -129,6 +128,16 @@ async function resolveAudience(campaign: any): Promise<{ contactId: number | nul
       select: { id: true, email: true },
     });
     for (const c of contacts) out.set(c.email.toLowerCase(), { contactId: c.id, email: c.email.toLowerCase() });
+  }
+
+  // Past unsubscribes, bounces and complaints count even when the contact row now says subscribed: deleting a contact
+  // and importing it again made it "subscribed", and addresses with no row have no status at all.
+  if (out.size > 0) {
+    const suppressed = await prisma.emailEvent.findMany({
+      where: { eventType: { in: ["bounced", "complained", "unsubscribed"] } },
+      select: { email: true },
+    });
+    for (const r of suppressed) out.delete(r.email.toLowerCase());
   }
 
   if (campaign.skipUnengaged && out.size > 0) {
@@ -515,6 +524,13 @@ async function processCampaign(campaignId: number) {
     });
     if (page.length === 0) break;
 
+    const alarm = await reputationAlarm();
+    if (alarm) {
+      console.error(`[SEND][Campaign ${campaignId}] ${alarm}`);
+      await prisma.campaign.update({ where: { id: campaignId }, data: { status: "paused" } });
+      return;
+    }
+
     const contactIds = page.map((r: any) => r.contactId).filter(Boolean);
     const contacts = contactIds.length
       ? await prisma.contact.findMany({
@@ -527,7 +543,8 @@ async function processCampaign(campaignId: number) {
     for (let i = 0; i < page.length && !stopping; i += rate) {
       const batch = page.slice(i, i + rate);
       const fired = await takeSendSlot();
-      const sends = batch.map(async (r: any) => {
+      type Result = { r: any; outcome: "sent" | "skipped" | "quota" | "throttled" | "account" | "failed"; error?: string };
+      const sends = batch.map(async (r: any): Promise<Result> => {
         const contact = r.contactId ? contactById.get(r.contactId) : null;
         // Suppression is re-checked close to send time (at most PAGE_SECONDS old): the contact may have unsubscribed or been blocked since the snapshot.
         if (contact?.blocked) return { r, outcome: "skipped" as const, error: "contact is blocked" };
@@ -544,7 +561,7 @@ async function processCampaign(campaignId: number) {
               ConfigurationSetName: "career141-tracking",
               Content: {
                 Simple: {
-                  Subject: { Data: campaign.subject, Charset: "UTF-8" },
+                  Subject: { Data: personalize(campaign.subject, { ...contact, email: r.email }, unsubUrl, true), Charset: "UTF-8" },
                   Body: { Html: { Data: html, Charset: "UTF-8" } },
                   Headers: [
                     { Name: "List-Unsubscribe", Value: `<${unsubUrl}>` },
@@ -566,6 +583,12 @@ async function processCampaign(campaignId: number) {
       });
       fired(); // every send of this chunk has fired: the next chunk is a full second after the last one
       const results = await Promise.all(sends);
+      // Everything asked of SES in this chunk failed after mail had been going out: an outage or lost access, not the
+      // addresses. Handled like an account stop, so the rows stay queued instead of the rest of the list being burnt.
+      const refused = results.filter((x) => x.outcome === "failed");
+      if (baseSent + sentTotal > 0 && refused.length >= Math.min(rate, 5) && refused.length + results.filter((x) => x.outcome === "skipped").length === results.length) {
+        for (const x of refused) x.outcome = "account";
+      }
 
       const sent = results.filter((x) => x.outcome === "sent");
       const failed = results.filter((x) => x.outcome === "failed");

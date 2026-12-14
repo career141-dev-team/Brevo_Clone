@@ -13,11 +13,9 @@ if (!fs.existsSync(uploadsDir)) {
 
 // Allowed origins for /api/download — prevents open proxy abuse
 const R2_PUBLIC_DOMAIN = (process.env.R2_PUBLIC_URL || "").replace(/^https?:\/\//, "").split("/")[0];
-const ALLOWED_DOWNLOAD_HOSTS = [
-  R2_PUBLIC_DOMAIN,
-  "r2.dev",
-  "r2.cloudflarestorage.com",
-];
+// Exact hosts only: anyone can make their own r2.dev bucket, and its files would be served from our domain. The r2.dev
+// one is our bucket's old public address, still linked from a campaign already sent.
+const ALLOWED_DOWNLOAD_HOSTS = [R2_PUBLIC_DOMAIN, "pub-5cf97a04b7e643b7aea679f1ae248d7b.r2.dev"];
 
 // GET /api/download - Force-download files with Content-Disposition: attachment
 // 🔒 Whitelist guard: only serves files from R2 or local uploads — prevents open proxy abuse
@@ -35,8 +33,7 @@ downloadRouter.get("/api/download", async (req, res) => {
     if (fileUrl.startsWith("http://") || fileUrl.startsWith("https://")) {
       try {
         const parsedHost = new URL(fileUrl).hostname;
-        // Exact host or a real subdomain only ("evilr2.dev" must not match "r2.dev").
-        const isAllowed = ALLOWED_DOWNLOAD_HOSTS.some(h => h && (parsedHost === h || parsedHost.endsWith("." + h)));
+        const isAllowed = ALLOWED_DOWNLOAD_HOSTS.some((h) => h && parsedHost === h);
         if (!isAllowed) {
           console.warn(`[DOWNLOAD BLOCKED] Rejected proxy request for external URL: ${fileUrl}`);
           return res.status(403).send("Forbidden: Only Career141 R2 hosted files can be downloaded via this endpoint.");

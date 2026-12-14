@@ -95,7 +95,10 @@ const AUTHORIZED_PARTIES = [...new Set([
   ...(IS_DEPLOYED ? [] : ["http://localhost:5173", "http://localhost:3001"]),
 ].filter(Boolean))];
 if (CLERK_ENABLED) {
-  app.use("/api/", clerkMiddleware({ secretKey: CLERK_SECRET_KEY, publishableKey: CLERK_PUBLISHABLE_KEY, authorizedParties: AUTHORIZED_PARTIES }));
+  const clerkAuth = clerkMiddleware({ secretKey: CLERK_SECRET_KEY, publishableKey: CLERK_PUBLISHABLE_KEY, authorizedParties: AUTHORIZED_PARTIES });
+  // Never on the public routes: with a development Clerk instance it answers a browser's click on an unsubscribe or
+  // tracked link with a redirect through *.clerk.accounts.dev.
+  app.use("/api/", (req: any, res: any, next: any) => (PUBLIC_API.test(req.originalUrl) ? next() : clerkAuth(req, res, next)));
 }
 app.use("/api/", async (req: any, res: any, next: any) => {
   if (!CLERK_ENABLED) return next();

@@ -62,7 +62,7 @@ function setup(emails: string[], opts: Opts = {}) {
       createMany: async ({ data }: any) => events.push(...data),
       findMany: async ({ where }: any) =>
         where.eventType?.in ? (opts.suppressed ?? []).map((email) => ({ email })) : events.filter((e) => e.eventType === "sent"),
-      count: async () => events.filter((e) => e.eventType === "sent").length,
+      count: async ({ where }: any) => events.filter((e) => e.eventType === (where?.eventType ?? "sent")).length,
     },
   };
   const sesClient = {
@@ -85,6 +85,7 @@ const proxy = (pick: (s: ReturnType<typeof setup>) => any) => new Proxy({}, { ge
 mock.module("../prisma.js", { exports: { prisma: proxy((s) => s.prisma) } });
 mock.module("./ses.js", { exports: { sesClient: proxy((s) => s.sesClient), sesv2Client: proxy((s) => s.sesv2Client) } });
 const { runCampaign, dispatchCampaign, isRunning, personalize, takeSendSlot } = await import("./campaign-sender.js");
+const { reputationProblem } = await import("./send-limits.js");
 
 const idle = async () => { while (isRunning(1)) await new Promise((r) => setTimeout(r, 20)); };
 
@@ -280,4 +281,55 @@ test("campaigns sending at once share one speed: a chunk slot per second for the
   const at = await Promise.all([1, 2, 3].map(async () => { await takeSendSlot(); return Date.now() - t0; }));
   at.sort((a, b) => a - b);
   assert.ok(at[1] - at[0] >= 950 && at[2] - at[1] >= 950, `slots one second apart (${at.join(", ")} ms)`);
+});
+
+test("too many bounces or spam reports in the last day stop the send before anything more goes out", async () => {
+  assert.equal(reputationProblem({ sent: 199, bounced: 50, complained: 0 }), null, "too few sends to judge bounces");
+  assert.equal(reputationProblem({ sent: 1000, bounced: 40, complained: 1 }), null);
+  assert.match(String(reputationProblem({ sent: 1000, bounced: 41, complained: 0 })), /bounced/);
+  assert.match(String(reputationProblem({ sent: 2000, bounced: 0, complained: 3 })), /spam/);
+
+  const s = setup(["a@x.com", "b@x.com"]);
+  for (let i = 0; i < 200; i++) s.events.push({ email: `o${i}@x.com`, campaignId: 9, eventType: "sent" });
+  for (let i = 0; i < 20; i++) s.events.push({ email: `o${i}@x.com`, campaignId: 9, eventType: "bounced" });
+  cur = s;
+  await runCampaign(1);
+  assert.equal(s.sentTo.length, 0);
+  assert.equal(s.campaign.status, "paused");
+});
+
+test("SES refusing everyone part-way pauses and keeps the rest queued, instead of marking them failed", async () => {
+  const s = setup(Array.from({ length: 30 }, (_, i) => `r${i}@x.com`));
+  cur = s;
+  const send = cur.sesv2Client.send;
+  cur.sesv2Client.send = async (cmd: any) => {
+    if (s.sentTo.length >= 9) throw Object.assign(new Error("getaddrinfo ENOTFOUND"), { name: "Error" });
+    return send(cmd);
+  };
+  await runCampaign(1);
+  assert.equal(s.campaign.status, "paused");
+  assert.equal(s.recs.filter((r) => r.status === "failed").length, 0);
+  assert.equal(s.recs.filter((r) => r.status === "queued").length, 21);
+});
+
+test("someone who unsubscribed before is left out of a list send even if the contact row says subscribed", async () => {
+  const s = setup([], { audience: ["ok@x.com", "gone@x.com"], suppressed: ["gone@x.com"] });
+  s.campaign.status = "draft";
+  cur = s;
+  const r = await dispatchCampaign(1, "send");
+  assert.equal(r.ok && r.queued, 1);
+  await idle();
+  assert.deepEqual(s.sentTo, ["ok@x.com"]);
+});
+
+test("the subject is personalised, as plain text", async () => {
+  const s = setup(["a@x.com"]);
+  s.campaign.subject = "Hi {{first_name}}";
+  cur = s;
+  let subject = "";
+  const send = cur.sesv2Client.send;
+  cur.sesv2Client.send = async (cmd: any) => { subject = cmd.input.Content.Simple.Subject.Data; return send(cmd); };
+  await runCampaign(1);
+  assert.equal(subject, "Hi N0");
+  assert.equal(personalize("{{company}}", { email: "a@x.com", company: "A&B\r\nCo" }, "", true), "A&B Co");
 });
