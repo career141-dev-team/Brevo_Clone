@@ -1,0 +1,31 @@
+name: brevo
+
+services:
+  app:
+    build:
+      context: ../..
+      args:
+        VITE_CLERK_PUBLISHABLE_KEY: ${VITE_CLERK_PUBLISHABLE_KEY}
+    env_file: /opt/brevo/.env
+    environment:
+      # These win over /opt/brevo/.env, so values copied from Railway cannot point mail links at the old host.
+      PORT: "3001"
+      APP_URL: https://email.career141.com
+      FRONTEND_URL: https://email.career141.com
+      # Sends nothing by itself until /opt/brevo/.env says ENABLE_SENDER_SWEEP=on.
+      ENABLE_SENDER_SWEEP: ${ENABLE_SENDER_SWEEP:-off}
+    ports:
+      - "127.0.0.1:3400:3001"
+    volumes:
+      - uploads:/app/public/uploads
+    restart: unless-stopped
+    # Lets a send in progress save its place before the container stops.
+    stop_grace_period: 2m
+    mem_limit: 2g
+    logging:
+      options:
+        max-size: 20m
+        max-file: "5"
+
+volumes:
+  uploads:

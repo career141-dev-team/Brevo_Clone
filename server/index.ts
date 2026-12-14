@@ -192,7 +192,10 @@ app.listen(PORT, () => {
 // Resume campaigns left in "sending" by a crash/redeploy (replaces the old startup reset). Only on deployed instances:
 // a dev machine pointed at the production DB must never start sending someone else's campaign. The campaign lease in
 // campaign-sender.ts keeps overlapping instances from sending the same campaign.
-if (IS_DEPLOYED || process.env.ENABLE_SENDER_SWEEP) {
+// ENABLE_SENDER_SWEEP=off runs the app but starts no send by itself (used while moving hosts).
+const SWEEP = process.env.ENABLE_SENDER_SWEEP;
+if (SWEEP === "off") console.warn("[SENDER] off: scheduled and half-sent campaigns will not send.");
+if (SWEEP !== "off" && (IS_DEPLOYED || SWEEP)) {
   const sweep = () =>
     Promise.all([
       resumeSendingCampaigns().catch((e) => console.error("Sender sweep failed:", e)),
