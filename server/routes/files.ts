@@ -44,23 +44,12 @@ downloadRouter.get("/api/download", async (req, res) => {
 
       res.setHeader("Content-Disposition", `attachment; filename="${cleanName}"`);
 
-      // Our own bucket: read it directly, so already-sent emails keep working even if Cloudflare blocks the public link.
-      if (isR2Configured && new URL(fileUrl).hostname === R2_PUBLIC_DOMAIN) {
-        const file = await readFromR2(decodeURIComponent(new URL(fileUrl).pathname.slice(1)));
-        if (!file) return res.status(404).send("File not found on storage");
-        res.setHeader("Content-Type", file.contentType);
-        return res.send(file.body);
-      }
-
-      // No redirects: an allowed host must not be able to bounce us to internal addresses.
-      const response = await fetch(fileUrl, { redirect: "error" });
-      if (!response.ok) {
-        return res.status(response.status).send("File not found on storage");
-      }
-      const contentType = response.headers.get("content-type") || "application/octet-stream";
-      res.setHeader("Content-Type", contentType);
-      const arrayBuffer = await response.arrayBuffer();
-      return res.send(Buffer.from(arrayBuffer));
+      // Both hosts are our own bucket, so read it directly: already-sent emails keep working although Cloudflare blocks
+      // the old public address.
+      const file = await readFromR2(decodeURIComponent(new URL(fileUrl).pathname.slice(1)));
+      if (!file) return res.status(404).send("File not found on storage");
+      res.setHeader("Content-Type", file.contentType);
+      return res.send(file.body);
     }
 
     // 2. If local /uploads/ file
