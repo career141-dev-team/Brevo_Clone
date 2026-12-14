@@ -1,7 +1,7 @@
 # Running the app on our own VPS
 
 The database (TiDB Cloud), files (R2), sign-in (Clerk) and email (Amazon SES) stay where they are.
-Only the app itself moves off Railway. It listens on `127.0.0.1:3400`; Caddy serves it to the internet.
+Only the app itself moves off Railway. It listens on `127.0.0.1:3410`; Caddy serves it to the internet.
 
 ## First time
 
@@ -17,7 +17,7 @@ Only the app itself moves off Railway. It listens on `127.0.0.1:3400`; Caddy ser
 4. Add to `/etc/caddy/Caddyfile`, then `systemctl reload caddy`:
 
        email.career141.com {
-           reverse_proxy 127.0.0.1:3400
+           reverse_proxy 127.0.0.1:3410
        }
 
 5. In Cloudflare, replace the `email` CNAME (to Railway) with an A record to the VPS, **DNS only**.

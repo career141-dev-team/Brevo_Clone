@@ -15,7 +15,7 @@ services:
       # Sends nothing by itself until /opt/brevo/.env says ENABLE_SENDER_SWEEP=on.
       ENABLE_SENDER_SWEEP: ${ENABLE_SENDER_SWEEP:-off}
     ports:
-      - "127.0.0.1:3400:3001"
+      - "127.0.0.1:3410:3001"
     volumes:
       - uploads:/app/public/uploads
     restart: unless-stopped
