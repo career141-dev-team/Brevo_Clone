@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useMutationState, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ArrowLeft, BarChart3, CheckCircle2, Clock, Loader2, PauseCircle, PlayCircle, Send } from "lucide-react";
 import { api } from "@/lib/api.ts";
 import { Button } from "@/components/ui/button.tsx";
@@ -10,16 +10,32 @@ import { Skeleton } from "@/components/ui/skeleton.tsx";
 import { PauseDialog, about, useResume, when } from "./_components/send-controls.tsx";
 
 const n = (v: number) => v.toLocaleString();
+type SendError = { message?: string; response?: { data?: { error?: string; details?: string } } };
 
 // The page the user lands on after pressing Send: how far it got, how long is left, and when it ends.
 export default function CampaignProgressPage() {
   const { id } = useParams();
   const navigate = useNavigate();
+  // The Send pressed on the campaigns page, still with the server (checking the email, building the list) or refused.
+  const [openedAt] = useState(Date.now);
+  const starts = useMutationState({
+    filters: { mutationKey: ["send-campaign"], predicate: (m) => m.state.variables === Number(id) },
+    select: (m) => ({ status: m.state.status, error: m.state.error as SendError | null }),
+  });
+  const start = starts[starts.length - 1];
+  const preparing = start?.status === "pending";
+  const refused = start?.status === "error"
+    ? [start.error?.response?.data?.error, start.error?.response?.data?.details].filter(Boolean).join(": ") || start.error?.message || "The send could not start."
+    : null;
   const { data, isLoading, isError, dataUpdatedAt } = useQuery({
     queryKey: ["campaign-progress", id],
     queryFn: () => api.campaigns.progress(Number(id)),
     enabled: !!id,
-    refetchInterval: (q) => (["sending", "scheduled"].includes(q.state.data?.status ?? "sending") ? 5000 : false),
+    // A page refreshed while the server was still getting ready no longer knows about the Send, so a draft is
+    // checked for two minutes after the page opens, until sending shows.
+    refetchInterval: (q) => (preparing ? 3000
+      : ["sending", "scheduled"].includes(q.state.data?.status ?? "sending") ? 5000
+      : q.state.data?.status === "draft" && Date.now() - openedAt < 120_000 ? 5000 : false),
   });
 
   // Ticks the countdown between polls. The server's seconds are counted from when it answered.
@@ -72,7 +88,22 @@ export default function CampaignProgressPage() {
 
       <Card>
         <CardContent className="p-6 space-y-5">
-          <Headline status={data.status} queued={data.queued} sent={data.sent} />
+          {preparing && data.status !== "sending" ? (
+            <>
+              <h2 className="flex items-center gap-2 text-lg font-semibold"><Loader2 className="size-5 animate-spin text-amber-500" />Getting ready to send</h2>
+              <Note tone="blue">
+                Checking the email and building the list of everyone it goes to. This takes a few seconds, or up to a minute
+                for a big list. Sending then starts by itself and this page shows it. You can close this page; it carries on.
+              </Note>
+            </>
+          ) : (
+            <Headline status={data.status} queued={data.queued} sent={data.sent} />
+          )}
+          {refused && data.status !== "sending" && (
+            <Note tone="red">
+              Not sent. {refused} Open the campaign from the campaigns page, fix it and press Send again.
+            </Note>
+          )}
 
           <div className="space-y-2">
             <div className="flex justify-between text-sm">

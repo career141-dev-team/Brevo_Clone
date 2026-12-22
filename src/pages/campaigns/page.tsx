@@ -293,19 +293,21 @@ export default function CampaignsPage() {
     },
   });
 
+  // The server checks the email and builds the list of everyone before it answers, which takes up to a minute for a
+  // big list, and the Send button used to spin all that time. Now the progress page opens at once and shows
+  // "Getting ready" while it runs (it reads this mutation by its key); these callbacks still fire after the wizard is gone.
   const sendCampaignMutation = useMutation({
+    mutationKey: ["send-campaign"],
     mutationFn: (id: number) => api.campaigns.send(id),
     onSuccess: (data: any, id: number) => {
       queryClient.invalidateQueries({ queryKey: ["campaigns"] });
       queryClient.invalidateQueries({ queryKey: ["campaigns-stats"] });
+      queryClient.invalidateQueries({ queryKey: ["campaign-progress", String(id)] });
       toast.success(data?.recipientCount ? `Sending to ${Number(data.recipientCount).toLocaleString()} people.` : "This campaign is already sending.");
       showSpamWarnings(data?.warnings);
-      setWizardOpen(false);
-      resetWizard();
-      // Straight to the progress page: how far it got, time left and when it finishes.
-      navigate(`/campaigns/${id}/progress`);
     },
-    onError: (err: any) => {
+    onError: (err: any, id: number) => {
+      queryClient.invalidateQueries({ queryKey: ["campaign-progress", String(id)] });
       const serverDetails = err?.response?.data?.details;
       const serverError = err?.response?.data?.error;
       const msg = serverDetails ? `${serverError || "Send failed"}: ${serverDetails}` : (serverError || err?.message || "Failed to send campaign.");
@@ -839,7 +841,13 @@ export default function CampaignsPage() {
     if (!campaignId) return;
     setSendConfirmOpen(false);
     if (isResend) resume.mutate(campaignId, { onSuccess: () => { setWizardOpen(false); resetWizard(); } });
-    else sendCampaignMutation.mutate(campaignId);
+    else {
+      sendCampaignMutation.mutate(campaignId);
+      setWizardOpen(false);
+      resetWizard();
+      // Straight to the progress page: getting ready, then how far it got, time left and when it finishes.
+      navigate(`/campaigns/${campaignId}/progress`);
+    }
   };
 
   const getStatusBadge = (status: string) => {
