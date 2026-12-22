@@ -1,8 +1,8 @@
 #!/bin/sh
-# Run on the VPS: pull the latest dev, rebuild, restart, and check it answers.
+# Run on the VPS: pull the latest main, rebuild, restart, and check it answers.
 set -eu
 cd "$(dirname "$0")/../.."
-git pull --ff-only origin dev
+git pull --ff-only origin main
 compose="docker compose --env-file /opt/brevo/.env -f deploy/vps/compose.yml"
 $compose up -d --build
 for _ in $(seq 30); do
