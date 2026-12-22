@@ -135,3 +135,11 @@ test("a template may keep its Google Font; look-alikes of the font hosts still b
   assert.match(ok('<link href="https://fonts.googleapis.com.evil.test/css" rel="stylesheet">').problems.join(), /evil\.test/);
   assert.match(ok('<link href="https://fonts.example-fonts.test/css" rel="stylesheet">').problems.join(), /example-fonts\.test/);
 });
+
+test("draft and preview pages are blocked, published ones pass", () => {
+  const draft = "https://www.linkedin.com/pulse/draft/preview/7527716493539733504/?companyAuthorUrn=urn%3Ali%3Afsd_company%3A3580386";
+  assert.match(ok(`<a href="${draft}">Read more</a>`).problems.join(), /draft or preview page/);
+  assert.match(ok(`<p>${draft}</p>`).problems.join(), /draft or preview page/);
+  assert.match(ok('<a href="https://career141.com/preview/job-1">x</a>').problems.join(), /draft or preview page/);
+  assert.deepEqual(ok('<a href="https://www.linkedin.com/pulse/hiring-trends-career141-abc12/">Read more</a><a href="https://career141.com/previewing-roles">x</a>').problems, []);
+});

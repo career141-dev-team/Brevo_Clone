@@ -44,6 +44,14 @@ function hostOf(value: string): string | null {
   }
 }
 
+function pathOf(value: string): string {
+  try {
+    return new URL(value).pathname;
+  } catch {
+    return "";
+  }
+}
+
 function allowedDomains(): string[] {
   const own = [process.env.APP_URL, process.env.R2_PUBLIC_URL].map((u) => (u ? hostOf(u) : null)).filter((h): h is string => !!h && h !== "localhost");
   const extra = (process.env.LINK_ALLOWED_DOMAINS ?? "").split(",").map((d) => d.trim().toLowerCase().replace(/^\*?\./, "")).filter(Boolean);
@@ -108,12 +116,16 @@ export function checkEmailContent(subject: string | null | undefined, html: stri
   let insecure = false;
   let tempFileLink = false;
   let mergeLink = false;
+  const privateLinks = new Set<string>();
 
   /** Sorts one absolute web address into the problems it causes; false when it is not an address we can judge. */
   const classify = (url: string, isImage: boolean) => {
     if (/^http:\/\//i.test(url)) insecure = true;
     const host = hostOf(url);
     if (!host) return;
+    // Drafts and previews (LinkedIn /pulse/draft/preview/..., a site's /preview/...) open only for a signed-in admin.
+    // Everyone else gets a sign-in page or an error, which is what turns a campaign into a spam complaint.
+    if (/\/(draft|drafts|preview|previews)(\/|$)/i.test(pathOf(url))) privateLinks.add(host);
     if (host.endsWith(".r2.dev") || host === "r2.dev") tempFileLink = true;
     else if (SHORTENERS.has(host)) shorteners.add(host);
     else if (isIpHost(host)) ipLinks.add(host);
@@ -151,6 +163,7 @@ export function checkEmailContent(subject: string | null | undefined, html: stri
   if (offSiteLinks.size > 0) problems.push(`These links go to websites that are not approved for sending: ${[...offSiteLinks].slice(0, 4).join(", ")}. Use our own domain or LinkedIn, or ask for the website to be added to the approved list.`);
   if (offSiteImages.size > 0) problems.push(`These images are loaded from other websites: ${[...offSiteImages].slice(0, 4).join(", ")}. Upload them with the image button so they come from our own domain.`);
   if (mergeLink) problems.push("A link address is filled in from a contact field ({{...}}). Only the unsubscribe link may be filled in; write the real address.");
+  if (privateLinks.size > 0) problems.push(`A link goes to a draft or preview page that only a signed-in admin can open (${[...privateLinks].slice(0, 2).join(", ")}). Publish it first and use the public link.`);
   const misleading = misleadingLinks(body);
   if (misleading.length > 0) problems.push(`A link shows one address but opens another, which looks like phishing: ${misleading.slice(0, 2).join("; ")}.`);
 
