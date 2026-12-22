@@ -128,3 +128,11 @@ test("the plain-text version keeps the words, every real link, and ends with the
   assert.match(text, /Links:\nhttps:\/\/career141\.com\/apply\n\nUnsubscribe: https:\/\/x\.test\/u\?t=1$/);
   assert.equal((text.match(/career141\.com\/apply/g) ?? []).length, 1, "a repeated link is listed once");
 });
+
+test("draft and preview pages are blocked, published ones pass", () => {
+  const draft = "https://www.linkedin.com/pulse/draft/preview/7527716493539733504/?companyAuthorUrn=urn%3Ali%3Afsd_company%3A3580386";
+  assert.match(ok(`<a href="${draft}">Read more</a>`).problems.join(), /draft or preview page/);
+  assert.match(ok(`<p>${draft}</p>`).problems.join(), /draft or preview page/);
+  assert.match(ok('<a href="https://career141.com/preview/job-1">x</a>').problems.join(), /draft or preview page/);
+  assert.deepEqual(ok('<a href="https://www.linkedin.com/pulse/hiring-trends-career141-abc12/">Read more</a><a href="https://career141.com/previewing-roles">x</a>').problems, []);
+});
