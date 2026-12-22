@@ -7,11 +7,11 @@ Description: >-
 Parameters:
   MonthlyLimitUsd:
     Type: Number
-    Default: 5
-    Description: Monthly AWS spend that stops the app's sending. 5 = 50,000 emails at 0.10 USD per 1,000.
+    Default: 10
+    Description: Monthly AWS spend that stops the app's sending. 10 = 100,000 emails at 0.10 USD per 1,000, double the 50,000 a month the app allows.
   DailyAlertUsd:
     Type: Number
-    Default: 1
+    Default: 3
   AlertEmail1:
     Type: String
     Default: sanjeev@career141.com
