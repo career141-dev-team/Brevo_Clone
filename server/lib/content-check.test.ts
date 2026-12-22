@@ -128,3 +128,10 @@ test("the plain-text version keeps the words, every real link, and ends with the
   assert.match(text, /Links:\nhttps:\/\/career141\.com\/apply\n\nUnsubscribe: https:\/\/x\.test\/u\?t=1$/);
   assert.equal((text.match(/career141\.com\/apply/g) ?? []).length, 1, "a repeated link is listed once");
 });
+
+test("a template may keep its Google Font; look-alikes of the font hosts still block", () => {
+  const font = '<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;600&display=swap" rel="stylesheet"><style>@import url(\'https://fonts.googleapis.com/css2?family=Poppins\');@font-face{font-family:P;src:url(https://fonts.gstatic.com/s/poppins/v20/a.woff2)}</style>';
+  assert.deepEqual(ok(font).problems, []);
+  assert.match(ok('<link href="https://fonts.googleapis.com.evil.test/css" rel="stylesheet">').problems.join(), /evil\.test/);
+  assert.match(ok('<link href="https://fonts.example-fonts.test/css" rel="stylesheet">').problems.join(), /example-fonts\.test/);
+});
