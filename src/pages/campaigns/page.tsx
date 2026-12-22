@@ -86,6 +86,7 @@ import { toast } from "sonner";
 import TemplatePickerModal from "@/components/TemplatePickerModal.tsx";
 import SimpleEditor from "@/components/SimpleEditor.tsx";
 import { PauseDialog, timingSentence, useResume, when } from "./_components/send-controls.tsx";
+import { safePreviewHtml } from "@/lib/email-preview.ts";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -1715,7 +1716,7 @@ export default function CampaignsPage() {
                       <span>
                         {recipientTab === "individual"
                           ? `${individualEmails.length} recipients`
-                          : `${isLoadingAudienceStats ? "..." : (audienceStats?.subscribed ?? 0).toLocaleString()} recipients`}
+                          : `${isLoadingAudienceStats ? "..." : (audienceStats?.sendable ?? audienceStats?.subscribed ?? 0).toLocaleString()} recipients`}
                       </span>
                     </div>
                     <p className="text-xs text-muted-foreground">
@@ -1911,7 +1912,7 @@ export default function CampaignsPage() {
                       </Button>
                     </div>
                     <iframe
-                      srcDoc={selectedTemplateHtml}
+                      srcDoc={safePreviewHtml(selectedTemplateHtml)}
                       title="Selected Template HTML Preview"
                       className="w-full h-48 border-none bg-white"
                       sandbox="allow-same-origin"

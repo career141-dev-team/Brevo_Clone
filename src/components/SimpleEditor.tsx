@@ -18,7 +18,11 @@ import {
 import {
   Popover, PopoverContent, PopoverTrigger,
 } from "@/components/ui/popover.tsx";
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle,
+} from "@/components/ui/dialog.tsx";
 import { api } from "@/lib/api.ts";
+import { safePreviewHtml } from "@/lib/email-preview.ts";
 import { toast } from "sonner";
 
 interface SimpleEditorProps {
@@ -88,6 +92,7 @@ export default function SimpleEditor({
   const [words, setWords] = useState(0);
   const [chars, setChars] = useState(0);
   const [isSourceMode, setIsSourceMode] = useState(false);
+  const [previewDoc, setPreviewDoc] = useState<string | null>(null);
 
   // Color pickers controlled state
   const [textColorOpen, setTextColorOpen] = useState(false);
@@ -176,6 +181,7 @@ export default function SimpleEditor({
     }
     setIsSourceMode(!isSourceMode);
     setSelectedImage(null);
+    updateCounts();
   };
 
   // ── Persistent Selection Range Tracking ────────────────────────────────────
@@ -434,24 +440,28 @@ export default function SimpleEditor({
   };
 
   const applyLink = () => {
+    // "www.site.com" became a relative link: broken for recipients and skipped by click tracking.
+    const trimmed = linkUrl.trim();
+    const href = /^([a-z][a-z0-9+.-]*:|#|\/|\{\{)/i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    if (!trimmed || trimmed === "https://") return void toast.error("Enter a link address first.");
     restoreSelection();
     editorRef.current?.focus();
     if (!linkTitle) {
-      document.execCommand("createLink", false, linkUrl);
+      document.execCommand("createLink", false, href);
     } else {
       const sel = window.getSelection();
       if (sel && sel.rangeCount > 0) {
         sel.getRangeAt(0).deleteContents();
         const a = document.createElement("a");
-        a.href = linkUrl;
+        a.href = href;
         a.textContent = linkTitle;
         if (linkNewTab) { a.target = "_blank"; a.rel = "noopener noreferrer"; }
         sel.getRangeAt(0).insertNode(a);
         sel.collapseToEnd();
       } else {
         const a = document.createElement("a");
-        a.href = linkUrl;
-        a.textContent = linkTitle || linkUrl;
+        a.href = href;
+        a.textContent = linkTitle || href;
         if (linkNewTab) { a.target = "_blank"; a.rel = "noopener noreferrer"; }
         document.execCommand("insertHTML", false, a.outerHTML);
       }
@@ -693,10 +703,16 @@ export default function SimpleEditor({
   };
 
   // ── Save ───────────────────────────────────────────────────────────────────
+  const currentHtml = () =>
+    (isSourceMode ? sourceRef.current?.value : editorRef.current?.innerHTML) || "";
+
   const handleSave = () => {
-    let html = isSourceMode
-      ? sourceRef.current?.value || ""
-      : editorRef.current?.innerHTML || "";
+    let html = currentHtml();
+    // Last line of defence against the old code-view bug that saved an empty body over a real template.
+    if (!html.trim() && initialHtml.trim()) {
+      toast.error("The template is empty, so it was not saved. Undo your change or cancel.");
+      return;
+    }
 
     // Convert any legacy <font size="X"> to <span style="font-size: Xpx;">
     html = convertFontTagsToInlineStyle(html);
@@ -723,7 +739,9 @@ export default function SimpleEditor({
         />
         <div className="flex items-center gap-2">
           <Button variant="outline" size="sm" onClick={onCancel}>Cancel</Button>
-          <Button variant="outline" size="sm">Preview & Test</Button>
+          <Button variant="outline" size="sm" onClick={() => setPreviewDoc(convertFontTagsToInlineStyle(currentHtml()))}>
+            Preview
+          </Button>
           <Button size="sm" onClick={handleSave} className="bg-primary text-primary-foreground hover:bg-primary/90">
             Save &amp; Quit
           </Button>
@@ -733,7 +751,30 @@ export default function SimpleEditor({
         </div>
       </div>
 
+      <Dialog open={previewDoc !== null} onOpenChange={(o) => !o && setPreviewDoc(null)}>
+        <DialogContent className="max-w-3xl h-[80vh] flex flex-col">
+          <DialogHeader>
+            <DialogTitle>Preview: {name}</DialogTitle>
+            <p className="text-xs text-muted-foreground">To send a test email, use this template in a campaign and send a test from its review step.</p>
+          </DialogHeader>
+          <iframe
+            title="Template preview"
+            srcDoc={safePreviewHtml(previewDoc ?? "")}
+            sandbox="allow-same-origin"
+            className="flex-1 w-full border rounded bg-white"
+          />
+        </DialogContent>
+      </Dialog>
+
       {/* ── Toolbar ──────────────────────────────────────────────────────── */}
+      {isSourceMode && (
+        <div className="h-11 bg-card border-b flex items-center px-3 gap-2 shrink-0">
+          <Button variant="outline" size="sm" className="h-8" onClick={toggleSourceMode}>
+            <Code2 className="size-4" /> Back to visual editor
+          </Button>
+          <span className="text-xs text-muted-foreground">Editing the template's HTML. Formatting tools return in the visual editor.</span>
+        </div>
+      )}
       {!isSourceMode && (
         <div className="h-11 bg-card border-b flex items-center px-3 gap-0.5 overflow-x-auto shrink-0">
 
@@ -1467,13 +1508,13 @@ export default function SimpleEditor({
 
           {/* White email canvas */}
           <div className="bg-white min-h-[600px] border shadow-sm rounded-md relative">
-            {isSourceMode ? (
-              <textarea
-                ref={sourceRef}
-                className="w-full h-full min-h-[600px] p-6 font-mono text-sm resize-none focus:outline-none rounded-md"
-                placeholder="<html><body>...</body></html>"
-              />
-            ) : (
+            {/* Both stay mounted (hidden by CSS): toggleSourceMode copies between them, which failed when the
+                target wasn't rendered yet - the code view showed empty and Save there wiped the template. */}
+            <textarea
+              ref={sourceRef}
+              className={`w-full h-full min-h-[600px] p-6 font-mono text-sm resize-none focus:outline-none rounded-md ${isSourceMode ? "" : "hidden"}`}
+              placeholder="<html><body>...</body></html>"
+            />
               <div
                 ref={editorRef}
                 contentEditable
@@ -1489,7 +1530,7 @@ export default function SimpleEditor({
                   document.execCommand("insertText", false, text);
                   saveSelection();
                 }}
-                className="w-full min-h-[600px] p-8 outline-none"
+                className={`w-full min-h-[600px] p-8 outline-none ${isSourceMode ? "hidden" : ""}`}
                 style={{
                   fontFamily: "Arial, sans-serif",
                   fontSize: "16px",
@@ -1497,7 +1538,6 @@ export default function SimpleEditor({
                   color: "#222",
                 }}
               />
-            )}
             {/* Word / char counter */}
             <div className="absolute bottom-3 right-4 text-xs text-muted-foreground pointer-events-none select-none">
               Words : {words} &nbsp;&nbsp; Characters : {chars}

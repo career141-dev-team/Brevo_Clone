@@ -1,5 +1,6 @@
 import { Router, Request, Response } from "express";
 import { prisma } from "../prisma.js";
+import { contactFieldError } from "../lib/contact-fields.js";
 import { cleanCandidates } from "../lib/candidates.js";
 import { fillList } from "../lib/list-fill.js";
 
@@ -51,6 +52,8 @@ router.put("/:id", async (req: Request, res: Response) => {
     if (isNaN(id)) return res.status(400).json({ error: "Invalid contact ID" });
 
     const r = req.body;
+    const fieldError = contactFieldError(r);
+    if (fieldError) return res.status(400).json({ error: fieldError });
     const trim = (v: any) => (typeof v === "string" ? v.trim() || null : undefined);
 
     const data: Record<string, any> = {};

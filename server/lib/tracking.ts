@@ -38,7 +38,8 @@ export const PIXEL_GIF = Buffer.from(
  */
 export function injectTracking(html: string, email: string, campaignId: number | null): string {
   // Rewrite links — skip unsubscribe, tracking, uploads, R2 CDN, and /api/download links
-  const tracked = html.replace(/href="(https?:\/\/[^"]+)"/gi, (_match, url: string) => {
+  // Single quotes and spaces around "=" are matched too: templates pasted or imported with href='...' sent untracked links.
+  const tracked = html.replace(/href\s*=\s*(["'])\s*(https?:\/\/[^"']+?)\s*\1/gi, (match, _q: string, url: string) => {
     if (
       url.includes("/api/track/") ||
       url.includes("/api/unsubscribe") ||
@@ -47,9 +48,10 @@ export function injectTracking(html: string, email: string, campaignId: number |
       url.includes("r2.dev") ||
       url.includes("r2.cloudflarestorage.com")
     ) {
-      return `href="${url}"`;
+      return match;
     }
-    return `href="${makeClickUrl(email, campaignId, url)}"`;
+    // Attribute values are HTML-escaped (&amp;): the redirect must go to the real URL.
+    return `href="${makeClickUrl(email, campaignId, url.replace(/&amp;/g, "&"))}"`;
   });
 
   const pixelTag = `<img src="${makeOpenPixelUrl(email, campaignId)}" width="1" height="1" border="0" style="display:none;width:1px;height:1px" alt="" />`;

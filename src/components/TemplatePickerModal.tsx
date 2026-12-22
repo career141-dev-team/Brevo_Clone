@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button.tsx";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs.tsx";
 import { FileText, Code, LayoutTemplate } from "lucide-react";
 import { Badge } from "@/components/ui/badge.tsx";
+import { safePreviewHtml } from "@/lib/email-preview.ts";
 
 interface TemplatePickerModalProps {
   open: boolean;
@@ -60,7 +61,7 @@ export default function TemplatePickerModal({
                     <div className="h-28 bg-gray-50 dark:bg-gray-900 border-b relative overflow-hidden flex-shrink-0">
                       {tpl.contentHtml ? (
                         <iframe
-                          srcDoc={`${tpl.contentHtml}<style>body { overflow: hidden !important; margin: 0; padding: 0; }</style>`}
+                          srcDoc={`${safePreviewHtml(tpl.contentHtml)}<style>body { overflow: hidden !important; margin: 0; padding: 0; }</style>`}
                           sandbox="allow-same-origin"
                           className="absolute top-0 left-0 w-[400%] h-[400%] origin-top-left pointer-events-none border-none bg-white"
                           style={{ transform: "scale(0.25)" }}

@@ -37,3 +37,11 @@ test("the file opens in Excel and cannot run a formula", () => {
   assert.ok(csv.startsWith("﻿\"Name\",\"Email\""));
   assert.match(csv, /"Ana Silva","a@x.com","077","Software Engineer","Junior \/ Associate","Acme","","","Current role",""/);
 });
+
+test("the text filter also matches location, since CAREER141 ignores places in the query", () => {
+  const withPlace: Career141Row[] = [
+    { ...rows[0], location: "Galle, Sri Lanka" },
+    { ...rows[1], location: "Colombo" },
+  ];
+  assert.deepEqual(filterRows(withPlace, { ...NO_FILTER, text: "galle" }).map((r) => r.email), ["a@x.com"]);
+});

@@ -26,6 +26,56 @@ export default function LoginPage() {
   const [pendingVerification, setPendingVerification] = useState(false);
   const [verificationCode, setVerificationCode] = useState("");
   const [verificationStrategy, setVerificationStrategy] = useState<string>("email_code");
+  // Forgot-password flow: null = normal login, "request" = ask for email, "reset" = enter code + new password
+  const [resetStep, setResetStep] = useState<null | "request" | "reset">(null);
+  const [newPassword, setNewPassword] = useState("");
+
+  const clerkError = (err: unknown, fallback: string) => {
+    const e = err as { errors?: { longMessage?: string; message?: string }[]; message?: string } | null;
+    return e?.errors?.[0]?.longMessage || e?.errors?.[0]?.message || e?.message || fallback;
+  };
+
+  const handleSendResetCode = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!email.trim() || !email.includes("@")) {
+      return toast.error("Please enter a valid email address");
+    }
+    setLoading(true);
+    try {
+      await clerk.client.signIn.create({ strategy: "reset_password_email_code", identifier: email.trim() });
+      setResetStep("reset");
+      toast.success("Password reset code sent to your email.");
+    } catch (err) {
+      toast.error(clerkError(err, "Could not send reset code"));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResetPassword = async (e: FormEvent) => {
+    e.preventDefault();
+    if (verificationCode.length !== 6) return toast.error("Please enter the 6-digit code from your email");
+    if (newPassword.length < 8) return toast.error("New password must be at least 8 characters");
+    setLoading(true);
+    try {
+      const attempt = await clerk.client.signIn.attemptFirstFactor({
+        strategy: "reset_password_email_code",
+        code: verificationCode,
+        password: newPassword,
+      });
+      if (attempt.status === "complete") {
+        await clerk.setActive({ session: attempt.createdSessionId });
+        toast.success("Password updated. You are now logged in.");
+        navigate("/");
+      } else {
+        toast.error("Password reset needs another step. Please contact an administrator.");
+      }
+    } catch (err) {
+      toast.error(clerkError(err, "Password reset failed"));
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -134,6 +184,85 @@ export default function LoginPage() {
       setLoading(false);
     }
   };
+
+  if (resetStep) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-white px-4">
+        <div className="w-full max-w-md">
+          <div className="text-center mb-8">
+            <span className="text-headline-lg font-bold text-primary" style={{ fontFamily: "Manrope" }}>CAREER141</span>
+            <h2 className="text-headline-md text-primary mt-6 mb-2" style={{ fontFamily: "Manrope" }}>Reset your password</h2>
+            <p className="text-body-md text-on-surface-variant" style={{ fontFamily: "Manrope" }}>
+              {resetStep === "request"
+                ? "Enter your account email and we'll send you a reset code."
+                : <>We sent a reset code to <strong className="text-primary">{email}</strong></>}
+            </p>
+          </div>
+
+          {resetStep === "request" ? (
+            <form onSubmit={handleSendResetCode} className="space-y-6">
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="name@company.com"
+                aria-label="Email address"
+                required
+                className="w-full px-4 py-3 rounded-lg border border-outline-variant focus:border-primary focus:ring-4 focus:ring-primary/5 outline-none transition-all"
+              />
+              <div id="clerk-captcha" />
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full bg-primary text-on-primary font-semibold py-4 rounded-full hover:shadow-lg active:scale-95 transition-all duration-200 disabled:opacity-60"
+              >
+                {loading ? "Sending..." : "Send reset code"}
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleResetPassword} className="space-y-6">
+              <input
+                type="text"
+                inputMode="numeric"
+                value={verificationCode}
+                onChange={(e) => setVerificationCode(e.target.value)}
+                placeholder="Enter reset code"
+                aria-label="Reset code"
+                required
+                maxLength={6}
+                className="w-full px-4 py-3 rounded-lg border border-outline-variant focus:border-primary focus:ring-4 focus:ring-primary/5 outline-none transition-all text-center tracking-[0.5em] placeholder:tracking-normal"
+              />
+              <input
+                type="password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="New password (min. 8 characters)"
+                aria-label="New password"
+                autoComplete="new-password"
+                required
+                className="w-full px-4 py-3 rounded-lg border border-outline-variant focus:border-primary focus:ring-4 focus:ring-primary/5 outline-none transition-all"
+              />
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full bg-primary text-on-primary font-semibold py-4 rounded-full hover:shadow-lg active:scale-95 transition-all duration-200 disabled:opacity-60"
+              >
+                {loading ? "Updating..." : "Set new password"}
+              </button>
+            </form>
+          )}
+
+          <button
+            type="button"
+            onClick={() => { setResetStep(null); setVerificationCode(""); setNewPassword(""); }}
+            className="mt-6 w-full text-sm font-semibold text-primary underline"
+          >
+            Back to log in
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (pendingVerification) {
     return (
@@ -254,9 +383,13 @@ export default function LoginPage() {
                   <label className="text-sm font-semibold text-on-surface" htmlFor="password">
                     Password
                   </label>
-                  <a className="text-xs font-semibold text-secondary hover:underline" href="#">
+                  <button
+                    type="button"
+                    onClick={() => setResetStep("request")}
+                    className="text-sm font-semibold text-primary underline underline-offset-2 hover:opacity-80"
+                  >
                     Forgot password?
-                  </a>
+                  </button>
                 </div>
                 <div className="relative">
                   <input

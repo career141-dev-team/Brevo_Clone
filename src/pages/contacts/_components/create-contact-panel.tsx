@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "motion/react";
 import { Button } from "@/components/ui/button.tsx";
 import { Input } from "@/components/ui/input.tsx";
@@ -21,6 +22,8 @@ type FormState = {
   firstName: string;
   lastName: string;
   email: string;
+  phone: string;
+  tags: string;
   sms: string;
   whatsapp: string;
   landlineNumber: string;
@@ -51,6 +54,8 @@ const TIMEZONES = [
 ];
 
 const PHONE_PREFIX = "+94";
+// Mirrors server/lib/contact-fields.ts (VARCHAR(191) columns) so the user sees the reason before sending.
+const TEXT_MAX = 191;
 
 function PhoneInput({
   value,
@@ -89,12 +94,15 @@ function SectionDivider({ label }: { label: string }) {
 }
 
 export default function CreateContactPanel({ open, onClose }: Props) {
+  const queryClient = useQueryClient();
   const [loading, setLoading] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [form, setForm] = useState<FormState>({
     firstName: "",
     lastName: "",
     email: "",
+    phone: "",
+    tags: "",
     sms: "",
     whatsapp: "",
     landlineNumber: "",
@@ -124,7 +132,7 @@ export default function CreateContactPanel({ open, onClose }: Props) {
 
   function reset() {
     setForm({
-      firstName: "", lastName: "", email: "", sms: "", whatsapp: "",
+      firstName: "", lastName: "", email: "", phone: "", tags: "", sms: "", whatsapp: "",
       landlineNumber: "", extId: "", contactOwner: "Uzmaan Azeem",
       fullName: "", lists: "", designation: "", associatedCompany: "",
       company: "", location: "", appliedJobTitle: "", jobId: "",
@@ -137,13 +145,14 @@ export default function CreateContactPanel({ open, onClose }: Props) {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!form.email.trim() && !form.whatsapp.trim() && !form.sms.trim()) {
-      toast.error("At least one of Email, WhatsApp or SMS is required");
+    // Email is the contact's key on the server, so it is always required (SMS/WhatsApp alone can't create one).
+    if (!form.email.trim()) {
+      toast.error("Email is required");
       return;
     }
-    if (!form.email.trim()) {
-      toast.error("Please enter an email address");
-      return;
+    for (const [label, value] of [["First name", form.firstName], ["Last name", form.lastName], ["Full name", form.fullName]] as const) {
+      if (/[<>]/.test(value)) return void toast.error(`${label} can't contain < or >.`);
+      if (value.trim().length > TEXT_MAX) return void toast.error(`${label} must be ${TEXT_MAX} characters or fewer.`);
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
       toast.error("Please enter a valid email address");
@@ -170,6 +179,8 @@ export default function CreateContactPanel({ open, onClose }: Props) {
         lastName: form.lastName.trim() || null,
         fullName: form.fullName.trim() || null,
         email: emailVal,
+        phone: form.phone.trim() || null,
+        tags: form.tags.split(",").map((t) => t.trim()).filter(Boolean).join(", ") || null,
         sms: smsFull ?? null,
         whatsapp: form.whatsapp.trim() ? `${PHONE_PREFIX}${form.whatsapp.trim()}` : null,
         company: form.company.trim() || null,
@@ -183,6 +194,7 @@ export default function CreateContactPanel({ open, onClose }: Props) {
         source: "manual",
       });
       toast.success("Contact created successfully");
+      for (const key of ["contacts", "contact-stats"]) queryClient.invalidateQueries({ queryKey: [key] });
       reset();
       onClose();
     } catch (err) {
@@ -247,6 +259,7 @@ export default function CreateContactPanel({ open, onClose }: Props) {
                     placeholder="Enter the FIRSTNAME"
                     value={form.firstName}
                     onChange={(e) => set("firstName", e.target.value)}
+                    maxLength={TEXT_MAX}
                     className="h-9 text-sm"
                   />
                 </div>
@@ -256,6 +269,7 @@ export default function CreateContactPanel({ open, onClose }: Props) {
                     placeholder="Enter the LASTNAME"
                     value={form.lastName}
                     onChange={(e) => set("lastName", e.target.value)}
+                    maxLength={TEXT_MAX}
                     className="h-9 text-sm"
                   />
                 </div>
@@ -278,11 +292,36 @@ export default function CreateContactPanel({ open, onClose }: Props) {
                   placeholder="Some text here"
                   value={form.fullName}
                   onChange={(e) => set("fullName", e.target.value)}
+                  maxLength={TEXT_MAX}
                   className="h-9 text-sm"
                 />
               </div>
 
+              <div className="space-y-1.5">
+                <FieldLabel>TAGS</FieldLabel>
+                <Input
+                  placeholder="Enter tags (comma separated)"
+                  value={form.tags}
+                  onChange={(e) => set("tags", e.target.value)}
+                  maxLength={TEXT_MAX}
+                  className="h-9 text-sm"
+                />
+                <p className="text-[11px] text-muted-foreground">Separate multiple tags with commas</p>
+              </div>
+
               <SectionDivider label="Contact Numbers" />
+
+              <div className="space-y-1.5">
+                <FieldLabel>PHONE</FieldLabel>
+                <Input
+                  type="tel"
+                  placeholder="Enter phone number"
+                  value={form.phone}
+                  onChange={(e) => set("phone", e.target.value)}
+                  maxLength={TEXT_MAX}
+                  className="h-9 text-sm"
+                />
+              </div>
 
               <div className="space-y-1.5">
                 <FieldLabel>SMS</FieldLabel>
