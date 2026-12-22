@@ -1,6 +1,6 @@
 import { Router, Request, Response } from "express";
 import { prisma } from "../prisma.js";
-import { contactFieldError } from "../lib/contact-fields.js";
+import { contactFieldError, statusChange } from "../lib/contact-fields.js";
 import { cleanCandidates } from "../lib/candidates.js";
 import { fillList } from "../lib/list-fill.js";
 
@@ -76,10 +76,13 @@ router.put("/:id", async (req: Request, res: Response) => {
     }
 
     // Sends skip anyone with an unsubscribe, bounce or complaint on record. Setting a contact back to "subscribed" by
-    // hand is the deliberate way back in, so it clears that record. An ordinary save of a subscribed contact does not.
+    // hand is the deliberate way back in (the screen sends resubscribe: true), and it clears that record. A save that
+    // only carries an old "subscribed" from a stale screen changes nothing about the status.
     const before = data.status === "subscribed" ? await prisma.contact.findUnique({ where: { id }, select: { status: true, email: true } }) : null;
+    const change = before ? statusChange(data.status, r.resubscribe, before.status) : { keep: true, clearHistory: false };
+    if (!change.keep) delete data.status;
     const contact = await prisma.contact.update({ where: { id }, data });
-    if (before && before.status !== "subscribed") {
+    if (before && change.clearHistory) {
       await prisma.emailEvent.deleteMany({ where: { email: before.email, eventType: { in: ["unsubscribed", "bounced", "complained"] } } });
     }
     res.json(contact);

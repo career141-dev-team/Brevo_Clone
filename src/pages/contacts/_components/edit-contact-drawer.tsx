@@ -151,6 +151,8 @@ export default function EditContactDrawer({ open, onClose, contact, onSave }: Pr
         company: form.company.trim() || null,
         tags: form.tags.trim() || null,
         status: form.status,
+        // Only a deliberate change of the status box lets someone who unsubscribed back in.
+        resubscribe: form.status === "subscribed" && (contact.status ?? "subscribed") !== "subscribed",
         designation: form.designation.trim() || null,
         industry: form.industry.trim() || null,
         website: form.website.trim() || null,

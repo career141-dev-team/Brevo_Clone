@@ -6,7 +6,7 @@ process.env.JWT_SECRET = "test-secret";
 process.env.SEND_QUOTA_WAIT_MS = "50";
 
 type Rec = { id: number; campaignId: number; contactId: number | null; email: string; status: string; error: string | null };
-type Opts = { failEmails?: string[]; unsubscribed?: string[]; blocked?: string[]; failAll?: boolean; audience?: string[]; sentBefore?: string[]; quotaRemaining?: number; suppressed?: string[] };
+type Opts = { failEmails?: string[]; unsubscribed?: string[]; blocked?: string[]; failAll?: boolean; audience?: string[]; sentBefore?: string[]; quotaRemaining?: number; suppressed?: string[]; missingLists?: boolean; openCampaigns?: any[] };
 
 function setup(emails: string[], opts: Opts = {}) {
   const campaign: any = {
@@ -22,11 +22,13 @@ function setup(emails: string[], opts: Opts = {}) {
   const events: any[] = (opts.sentBefore ?? []).map((email) => ({ email, campaignId: 1, eventType: "sent" }));
   const sendTimes: number[] = [];
   const sentTo: string[] = [];
+  const sent: { subject: string; html: string; text: string }[] = [];
 
   const match = (r: Rec, w: any) =>
     (w.campaignId === undefined || r.campaignId === w.campaignId) && (w.status ? (w.status.in ? w.status.in.includes(r.status) : r.status === w.status) : true) && (w.id?.in ? w.id.in.includes(r.id) : true);
   const prisma = {
     campaign: {
+      findMany: async () => opts.openCampaigns ?? [],
       findUnique: async () => ({ ...campaign }),
       update: async ({ data }: any) => Object.assign(campaign, data),
       updateMany: async ({ where, data }: any) => {
@@ -37,7 +39,7 @@ function setup(emails: string[], opts: Opts = {}) {
         return { count: 1 };
       },
     },
-    list: { findMany: async () => [] },
+    list: { findMany: async () => [], count: async ({ where }: any) => (opts.missingLists ? where.id.in.length - 1 : where.id.in.length) },
     contact: {
       findMany: async ({ where }: any) => contacts.filter((c) => {
         if (where.id?.in) return where.id.in.includes(c.id);
@@ -74,10 +76,12 @@ function setup(emails: string[], opts: Opts = {}) {
       const to = cmd.input.Destination.ToAddresses[0];
       if (opts.failAll || opts.failEmails?.includes(to)) throw Object.assign(new Error("rejected"), { name: "MessageRejected" });
       sentTo.push(to);
+      const simple = cmd.input.Content.Simple;
+      sent.push({ subject: simple.Subject.Data, html: simple.Body.Html.Data, text: simple.Body.Text?.Data ?? "" });
       return {};
     },
   };
-  return { campaign, recs, events, sendTimes, sentTo, prisma, sesClient, sesv2Client };
+  return { campaign, recs, events, sendTimes, sentTo, sent, prisma, sesClient, sesv2Client };
 }
 
 let cur: ReturnType<typeof setup>;
@@ -86,6 +90,7 @@ mock.module("../prisma.js", { exports: { prisma: proxy((s) => s.prisma) } });
 mock.module("./ses.js", { exports: { sesClient: proxy((s) => s.sesClient), sesv2Client: proxy((s) => s.sesv2Client) } });
 const { runCampaign, dispatchCampaign, isRunning, personalize, takeSendSlot } = await import("./campaign-sender.js");
 const { reputationProblem } = await import("./send-limits.js");
+const { listUsage } = await import("./list-usage.js");
 
 const idle = async () => { while (isRunning(1)) await new Promise((r) => setTimeout(r, 20)); };
 
@@ -332,4 +337,76 @@ test("the subject is personalised, as plain text", async () => {
   await runCampaign(1);
   assert.equal(subject, "Hi N0");
   assert.equal(personalize("{{company}}", { email: "a@x.com", company: "A&B\r\nCo" }, "", true), "A&B Co");
+});
+
+test("every email carries a plain-text part with its links and the unsubscribe address", async () => {
+  const s = setup(["a@x.com"]);
+  cur = s;
+  await runCampaign(1);
+  assert.equal(s.sent.length, 1);
+  assert.match(s.sent[0].text, /Hello N0/);
+  assert.match(s.sent[0].text, /Links:\nhttps:\/\/career141\.com/);
+  assert.match(s.sent[0].text, /Unsubscribe: https?:\/\/\S+\/api\/unsubscribe\?token=/);
+});
+
+test("a worker asleep in a daily-limit wait sends the FIXED email after it wakes, not the one it started with", async () => {
+  const s = setup(["a@x.com"], { quotaRemaining: 0 });
+  cur = s;
+  const run = runCampaign(1);
+  await wait(120);
+  s.campaign.templateHtml = '<body>FIXED {{first_name}} <a href="https://career141.com">x</a></body>';
+  s.campaign.subject = "Fixed subject";
+  cur.sesClient.send = async () => ({ MaxSendRate: 10, Max24HourSend: 100, SentLast24Hours: 0 }) as any; // quota refills
+  await run;
+  assert.equal(s.sent.length, 1);
+  assert.match(s.sent[0].html, /FIXED/);
+  assert.equal(s.sent[0].subject, "Fixed subject");
+});
+
+test("if the email became unsendable while the worker slept, the campaign pauses and nothing goes out", async () => {
+  const s = setup(["a@x.com"], { quotaRemaining: 0 });
+  cur = s;
+  const run = runCampaign(1);
+  await wait(120);
+  s.campaign.templateHtml = '<body>Hello <a href="https://pub-1.r2.dev/deck.pdf">deck</a></body>';
+  cur.sesClient.send = async () => ({ MaxSendRate: 10, Max24HourSend: 100, SentLast24Hours: 0 }) as any;
+  await run;
+  assert.equal(s.campaign.status, "paused");
+  assert.equal(s.sent.length, 0);
+});
+
+test("a send is refused when a list it uses has been deleted (an exclusion list that is gone excludes nobody)", async () => {
+  const s = setup([], { audience: ["a@x.com"], missingLists: true });
+  s.campaign.status = "draft";
+  s.campaign.excludeListIds = "9";
+  cur = s;
+  const r = await dispatchCampaign(1, "send");
+  assert.equal(r.ok, false);
+  assert.match(!r.ok ? r.error : "", /list this campaign uses was deleted/);
+  assert.equal(s.sentTo.length, 0);
+});
+
+test("individual addresses are split on commas, semicolons, spaces and lines, and cleaned; broken ones are dropped", async () => {
+  const s = setup([], { audience: [] });
+  s.campaign.status = "draft";
+  s.campaign.audienceType = "individual";
+  s.campaign.individualEmails = "A@x.com; <b@x.com>,\nbad@@x.com c@x.c  d@x.com, a@x.com, e@x..com mailto:f@x.com.";
+  cur = s;
+  const r = await dispatchCampaign(1, "send");
+  assert.deepEqual(r.ok && r.queued, 4);
+  await idle();
+  assert.deepEqual([...s.sentTo].sort(), ["a@x.com", "b@x.com", "d@x.com", "f@x.com"]);
+});
+
+test("a list is reported as in use by every unfinished campaign that audiences or excludes it", async () => {
+  cur = setup([], {
+    openCampaigns: [
+      { name: "A", audienceListIds: "5,6", excludeListIds: null, audienceId: 0 },
+      { name: "B", audienceListIds: "7", excludeListIds: "5", audienceId: 0 },
+      { name: "C", audienceListIds: null, excludeListIds: null, audienceId: 5 },
+      { name: "D", audienceListIds: "8", excludeListIds: null, audienceId: 5 },
+    ],
+  });
+  assert.deepEqual(await listUsage(5), ["A", "B", "C"]);
+  assert.deepEqual(await listUsage(99), []);
 });
