@@ -28,7 +28,9 @@ function stripStyleBlocks(html: string): string {
 // links went to Cloudflare's temporary r2.dev address, mail providers flagged the mail as spam after people had opened
 // it, and it moved to the spam folder. Our own domains are always allowed; LINK_ALLOWED_DOMAINS (comma separated)
 // adds approved websites such as a client's careers page, with no code change.
-const ALWAYS_ALLOWED = ["career141.com", "premiumroles.com", "linkedin.com"];
+// fonts.googleapis.com / fonts.gstatic.com only serve the stylesheet and font files a template asks for (nobody clicks
+// them), so a template can keep its Google Font. Mail apps that ignore web fonts show the fallback in font-family.
+const ALWAYS_ALLOWED = ["career141.com", "premiumroles.com", "linkedin.com", "fonts.googleapis.com", "fonts.gstatic.com"];
 const SHORTENERS = new Set(["bit.ly", "tinyurl.com", "t.co", "goo.gl", "ow.ly", "buff.ly", "is.gd", "rebrand.ly", "lnkd.in", "cutt.ly", "tiny.cc", "shorturl.at", "rb.gy", "t.ly", "s.id"]);
 // Web addresses that only name a standard (xmlns="http://www.w3.org/1999/xhtml", Outlook's VML); nobody opens them.
 const SCHEMA_HOSTS = new Set(["www.w3.org", "schemas.microsoft.com"]);
