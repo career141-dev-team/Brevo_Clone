@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkEmailContent } from "./content-check.js";
+import { checkEmailContent, plainTextOf } from "./content-check.js";
 
 const words = "Join us at The Talent Suite 2026, Southern Chapter. ".repeat(6);
 
@@ -74,8 +74,8 @@ test("images must come from our own domain", () => {
 });
 
 test("a link that shows one website but opens another is blocked", () => {
-  assert.match(ok('<a href="https://career141.com/win">https://paypal.com/login</a>').problems[0], /shows one address but opens another/);
-  assert.match(ok('<a href="https://career141.com/win"><b>www.linkedin.com/company/x</b></a>').problems[0], /goes to career141\.com/);
+  assert.match(ok('<a href="https://career141.com/win">https://paypal.com/login</a>').problems.join(), /shows one address but opens another/);
+  assert.match(ok('<a href="https://career141.com/win"><b>www.linkedin.com/company/x</b></a>').problems.join(), /goes to career141\.com/);
   // same website, with or without www / a path, and ordinary words, are fine
   assert.deepEqual(ok('<a href="https://career141.com/apply?x=1">www.career141.com/apply</a><a href="https://career141.com">Apply now</a>').problems, []);
 });
@@ -92,4 +92,39 @@ test("LINK_ALLOWED_DOMAINS approves a client's website without a code change", (
 
 test("the unsubscribe and name merge links are never treated as outside websites", () => {
   assert.deepEqual(ok('<a href="{{unsubscribe_url}}">Unsubscribe</a><a href="mailto:hr@career141.com">Mail</a>').problems, []);
+});
+
+test("an unapproved website cannot hide behind unusual ways of writing a link", () => {
+  for (const html of [
+    "<a href=https://evil.example.org/x>x</a>",
+    '<a href = "https://evil.example.org/x">x</a>',
+    "<div style=\"background:url('https://evil.example.org/b.png')\">x</div>",
+    '<table background="https://evil.example.org/b.png"><tr><td>x</td></tr></table>',
+    '<img srcset="https://evil.example.org/a.png 2x" src="https://career141.com/a.png">',
+    "<p>Visit https://evil.example.org/offer today</p>",
+  ]) {
+    assert.match(ok(html).problems.join(), /evil\.example\.org/, html);
+  }
+});
+
+test("standard namespace addresses in an email template are not links", () => {
+  assert.deepEqual(ok('<html xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="http://schemas.microsoft.com/office/2004/12/omml"><body><a href="https://career141.com">x</a></body></html>').problems, []);
+});
+
+test("only the unsubscribe link may be filled in from a merge tag", () => {
+  assert.deepEqual(ok('<a href="{{unsubscribe_url}}">u</a>').problems, []);
+  assert.match(ok('<a href="{{company}}">x</a>').problems[0], /filled in from a contact field/);
+  assert.match(ok('<img src="{{designation}}">').problems[0], /filled in from a contact field/);
+});
+
+test('the wizard placeholder "(No subject)" counts as an empty subject', () => {
+  assert.match(checkEmailContent("(No subject)", `<p>${words}</p>`).problems[0], /subject line is empty/);
+});
+
+test("the plain-text version keeps the words, every real link, and ends with the unsubscribe address", () => {
+  const text = plainTextOf('<style>p{color:red}</style><h1>Hello&nbsp;Ann</h1><p>Join us &amp; apply.</p><a href="https://career141.com/apply">Apply now</a><a href="https://career141.com/apply">again</a><a href="https://x.test/u?t=1">Unsubscribe</a>', "https://x.test/u?t=1");
+  assert.match(text, /^Hello Ann\nJoin us & apply\./);
+  assert.ok(!text.includes("color:red"));
+  assert.match(text, /Links:\nhttps:\/\/career141\.com\/apply\n\nUnsubscribe: https:\/\/x\.test\/u\?t=1$/);
+  assert.equal((text.match(/career141\.com\/apply/g) ?? []).length, 1, "a repeated link is listed once");
 });

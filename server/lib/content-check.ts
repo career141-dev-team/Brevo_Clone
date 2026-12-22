@@ -30,6 +30,8 @@ function stripStyleBlocks(html: string): string {
 // adds approved websites such as a client's careers page, with no code change.
 const ALWAYS_ALLOWED = ["career141.com", "premiumroles.com", "linkedin.com"];
 const SHORTENERS = new Set(["bit.ly", "tinyurl.com", "t.co", "goo.gl", "ow.ly", "buff.ly", "is.gd", "rebrand.ly", "lnkd.in", "cutt.ly", "tiny.cc", "shorturl.at", "rb.gy", "t.ly", "s.id"]);
+// Web addresses that only name a standard (xmlns="http://www.w3.org/1999/xhtml", Outlook's VML); nobody opens them.
+const SCHEMA_HOSTS = new Set(["www.w3.org", "schemas.microsoft.com"]);
 const MAX_ANCHORS_CHECKED = 1000; // keeps the link-text check linear on hostile HTML
 
 function hostOf(value: string): string | null {
@@ -89,7 +91,7 @@ export function checkEmailContent(subject: string | null | undefined, html: stri
   const subj = (subject ?? "").trim();
 
   if (body.length > MAX_HTML_CHARS) return { problems: ["The email is far too large to send. Remove pasted images or long copied content."], warnings };
-  if (!subj) problems.push("The subject line is empty.");
+  if (!subj || /^\(no subject\)$/i.test(subj)) problems.push("The subject line is empty.");
   const text = stripStyleBlocks(body).replace(/<[^<>]*>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
   if (!text && !/<img\b/i.test(body)) problems.push("The email has no content.");
 
@@ -103,28 +105,42 @@ export function checkEmailContent(subject: string | null | undefined, html: stri
   const allowed = allowedDomains();
   let insecure = false;
   let tempFileLink = false;
-  // Not after "-" or a letter: data-src / data-href (lazy-loading attributes) are not links the reader follows.
+  let mergeLink = false;
+
+  /** Sorts one absolute web address into the problems it causes; false when it is not an address we can judge. */
+  const classify = (url: string, isImage: boolean) => {
+    if (/^http:\/\//i.test(url)) insecure = true;
+    const host = hostOf(url);
+    if (!host) return;
+    if (host.endsWith(".r2.dev") || host === "r2.dev") tempFileLink = true;
+    else if (SHORTENERS.has(host)) shorteners.add(host);
+    else if (isIpHost(host)) ipLinks.add(host);
+    else if (!onList(host, allowed) && !SCHEMA_HOSTS.has(host)) (isImage ? offSiteImages : offSiteLinks).add(host);
+  };
+
+  // Pass 1: quoted href / src. Not after "-" or a letter: data-src / data-href (lazy-loading attributes) are not links the reader follows.
+  const seen = new Set<string>();
   for (const m of body.matchAll(/(?<![\w-])(href|src)=(?:"([^"]*)"|'([^']*)')/gi)) {
     const isImage = m[1].toLowerCase() === "src";
     const url = (m[2] ?? m[3] ?? "").trim();
-    if (!url || url.startsWith("#") || url.startsWith("{{") || /^(mailto|tel|data):/i.test(url)) continue;
-    if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(url) || !/^https?:\/\//i.test(url)) {
-      broken.add(url.slice(0, 80));
+    if (url.startsWith("{{")) {
+      // Only our own unsubscribe link may be filled in; a link taken from a contact's field could point anywhere.
+      if (!/^\{\{\s*unsubscribe_url\s*\}\}/.test(url)) mergeLink = true;
       continue;
     }
-    if (/^http:\/\//i.test(url)) insecure = true;
-    const host = hostOf(url);
-    if (!host) {
+    if (!url || url.startsWith("#") || /^(mailto|tel|data):/i.test(url)) continue;
+    if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(url) || !/^https?:\/\//i.test(url)) {
       broken.add(url.slice(0, 80));
-    } else if (host.endsWith(".r2.dev") || host === "r2.dev") {
-      tempFileLink = true;
-    } else if (SHORTENERS.has(host)) {
-      shorteners.add(host);
-    } else if (isIpHost(host)) {
-      ipLinks.add(host);
-    } else if (!onList(host, allowed)) {
-      (isImage ? offSiteImages : offSiteLinks).add(host);
+      seen.add(url);
+      continue;
     }
+    seen.add(url);
+    classify(url, isImage);
+  }
+  // Pass 2: every other web address anywhere in the mail: unquoted or spaced attributes, CSS url(...), srcset,
+  // background="", and plain words. Pass 1 alone let all of these carry an unapproved link through.
+  for (const m of body.matchAll(/https?:\/\/[^\s"'<>()\\]+/gi)) {
+    if (!seen.has(m[0])) classify(m[0], false);
   }
   if (broken.size > 0) problems.push(`These links only work inside the app, not in someone's inbox: ${[...broken].slice(0, 3).join(", ")}`);
   if (tempFileLink) problems.push("A link or image uses Cloudflare's temporary r2.dev address. Cloudflare has flagged these as phishing and mail providers send them to spam. Upload the file or image with the upload button so it gets our own domain.");
@@ -132,6 +148,7 @@ export function checkEmailContent(subject: string | null | undefined, html: stri
   if (ipLinks.size > 0) problems.push(`A link goes to a bare number address (${[...ipLinks].slice(0, 2).join(", ")}), which spam filters block. Use a website name.`);
   if (offSiteLinks.size > 0) problems.push(`These links go to websites that are not approved for sending: ${[...offSiteLinks].slice(0, 4).join(", ")}. Use our own domain or LinkedIn, or ask for the website to be added to the approved list.`);
   if (offSiteImages.size > 0) problems.push(`These images are loaded from other websites: ${[...offSiteImages].slice(0, 4).join(", ")}. Upload them with the image button so they come from our own domain.`);
+  if (mergeLink) problems.push("A link address is filled in from a contact field ({{...}}). Only the unsubscribe link may be filled in; write the real address.");
   const misleading = misleadingLinks(body);
   if (misleading.length > 0) problems.push(`A link shows one address but opens another, which looks like phishing: ${misleading.slice(0, 2).join("; ")}.`);
 
@@ -146,4 +163,30 @@ export function checkEmailContent(subject: string | null | undefined, html: stri
   if ((subj.match(/!/g) ?? []).length >= 2) warnings.push("The subject has several exclamation marks, which spam filters penalise.");
 
   return { problems, warnings };
+}
+
+/**
+ * The plain-text half of a two-part email. HTML-only mail is one of the signals spam filters weigh, and some readers
+ * show only the text. Breaks at paragraphs and rows, the real address of every link, and the unsubscribe link last.
+ */
+export function plainTextOf(html: string, unsubscribeUrl: string): string {
+  const links: string[] = [];
+  for (const m of html.matchAll(/(?<![\w-])href=(?:"([^"]*)"|'([^']*)')/gi)) {
+    const url = (m[1] ?? m[2] ?? "").trim();
+    if (/^https?:\/\//i.test(url) && url !== unsubscribeUrl && !links.includes(url) && links.length < 20) links.push(url);
+  }
+  const text = stripStyleBlocks(html)
+    .replace(/<(br|\/p|\/div|\/tr|\/h[1-6]|\/li)\b[^<>]*>/gi, "\n")
+    .replace(/<[^<>]*>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;|&#39;/gi, "'")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return [text, links.length > 0 ? `Links:\n${links.join("\n")}` : "", `Unsubscribe: ${unsubscribeUrl}`].filter(Boolean).join("\n\n");
 }

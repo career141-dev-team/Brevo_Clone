@@ -19,3 +19,14 @@ export function contactFieldError(body: Record<string, unknown>): string | null 
   }
   return null;
 }
+
+/**
+ * What a contact save may do with "status". A screen opened earlier still holds the old status, so saving any other
+ * field used to flip someone who had unsubscribed in the meantime back to subscribed and erase the proof. Only a save
+ * that says `resubscribe: true` (the person changed the status box on purpose) is allowed back in.
+ */
+export function statusChange(requested: unknown, resubscribe: unknown, current: string | null | undefined) {
+  if (requested !== "subscribed") return { keep: true, clearHistory: false };
+  if (!current || current === "subscribed") return { keep: true, clearHistory: false };
+  return resubscribe === true ? { keep: true, clearHistory: true } : { keep: false, clearHistory: false };
+}

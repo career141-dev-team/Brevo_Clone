@@ -5,7 +5,9 @@ import { prisma } from "../prisma.js";
 import { sesClient, sesv2Client } from "./ses.js";
 import { injectTracking, makeUnsubscribeUrl } from "./tracking.js";
 import { hostEmbeddedImages } from "./embedded-images.js";
-import { checkEmailContent } from "./content-check.js";
+import { checkEmailContent, plainTextOf } from "./content-check.js";
+import { isValidEmail, tidyEmail } from "./candidates.js";
+import { parseIds } from "./list-usage.js";
 import { DAILY_SEND_LIMIT, MONTHLY_SEND_LIMIT, estimateFinish, remainingSends, reputationAlarm, sendUsage } from "./send-limits.js";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -91,8 +93,6 @@ export function personalize(template: string, c: Person, unsubUrl: string, plain
   );
 }
 
-const parseIds = (s: string | null | undefined) =>
-  String(s ?? "").split(",").map((x) => Number(x.trim())).filter((n) => !isNaN(n) && n > 0);
 
 
 /** Subscribed contacts of the selected audience, deduplicated by lowercase email. */
@@ -100,7 +100,7 @@ async function resolveAudience(campaign: any): Promise<{ contactId: number | nul
   const out = new Map<string, { contactId: number | null; email: string }>();
 
   if (campaign.audienceType === "individual" || campaign.individualEmails) {
-    const wanted = String(campaign.individualEmails || "").split(",").map((e) => e.trim().toLowerCase()).filter((e) => e.includes("@"));
+    const wanted = [...new Set<string>(String(campaign.individualEmails || "").split(/[\s,;]+/).map(tidyEmail).filter(isValidEmail))];
     if (wanted.length > 0) {
       // Look up contacts of ANY status so unsubscribed/bounced addresses stay suppressed instead of being treated as "unknown".
       const known = await prisma.contact.findMany({ where: { email: { in: wanted } }, select: { id: true, email: true, status: true, blocked: true } });
@@ -289,9 +289,16 @@ export async function dispatchCampaign(campaignId: number, mode: "send" | "resum
   }
   const check = checkEmailContent(campaign.subject, normalizeEmailHtml(hosted));
   if (check.problems.length > 0) return fail(400, "Fix this before sending", check.problems.join(" "));
+  // A deleted list must not quietly widen the send: an exclusion list that is gone excludes nobody, so the people it
+  // protected would get the email.
+  const usedListIds = [...new Set<number>([...(campaign.audienceListIds ? parseIds(campaign.audienceListIds) : campaign.audienceId ? [campaign.audienceId] : []), ...parseIds(campaign.excludeListIds)])];
+  if (campaign.audienceType !== "individual" && !campaign.individualEmails && usedListIds.length > 0) {
+    const found = await prisma.list.count({ where: { id: { in: usedListIds } } });
+    if (found < usedListIds.length) return fail(400, "A list this campaign uses was deleted", "Open the campaign's audience and choose the lists again before sending.");
+  }
   const caps = await sendBudget();
   if (caps.monthFull) {
-    return fail(400, "This month's send limit is used up", `MONTHLY_SEND_LIMIT is ${MONTHLY_SEND_LIMIT}. Raise it on Railway, or send after the 1st.`);
+    return fail(400, "This month's send limit is used up", `MONTHLY_SEND_LIMIT is ${MONTHLY_SEND_LIMIT}. Ask the admin to raise it in /opt/brevo/.env on the server, or send after the 1st.`);
   }
 
   const sentRows = await prisma.emailEvent.findMany({ where: { campaignId, eventType: "sent" }, select: { email: true } });
@@ -452,26 +459,46 @@ export async function resumeSendingCampaigns() {
 }
 
 async function processCampaign(campaignId: number) {
-  const campaign = await prisma.campaign.findUnique({ where: { id: campaignId } });
-  if (!campaign || campaign.status !== "sending") return;
+  const first = await prisma.campaign.findUnique({ where: { id: campaignId } });
+  if (!first || first.status !== "sending") return;
   if (!(await claimLease(campaignId))) return;
 
-  let template: string = normalizeEmailHtml(campaign.templateHtml);
-  if (!template.includes("{{unsubscribe_url}}")) {
-    template = /<\/body>/i.test(template) ? template.replace(/<\/body>/i, `${UNSUB_FALLBACK}</body>`) : template + UNSUB_FALLBACK;
-  }
-
-  const replyTo = new Set<string>();
-  String(campaign.replyToEmail ?? "").split(",").map((e) => e.trim()).filter((e) => e.includes("@")).forEach((e) => replyTo.add(e.toLowerCase()));
-  if (campaign.replyToListId) {
-    const rows = await prisma.contact.findMany({
-      where: { status: "subscribed", contactLists: { some: { listId: Number(campaign.replyToListId) } } },
-      select: { email: true },
-    });
-    rows.forEach((c: any) => c.email?.includes("@") && replyTo.add(c.email.trim().toLowerCase()));
-  }
-  const replyToAddresses = [...replyTo];
-  const fromHeader = formatEmailWithDisplayName(campaign.fromName, campaign.fromEmail);
+  let campaign = first;
+  let template = "";
+  let replyToAddresses: string[] = [];
+  let fromHeader = "";
+  // Reads the email's own settings (body, subject, sender, reply-to) and checks them again. Runs at the start and after
+  // every long wait: a worker asleep in a daily-limit wait used to wake and keep sending the OLD email after it was
+  // paused, fixed and resumed, because it read the campaign only once. A problem pauses the campaign instead.
+  const loadEmail = async (): Promise<boolean> => {
+    const c = await prisma.campaign.findUnique({ where: { id: campaignId } });
+    if (!c || c.status !== "sending") return false;
+    let html: string = normalizeEmailHtml(c.templateHtml);
+    const problems = checkEmailContent(c.subject, html).problems;
+    if (problems.length > 0) {
+      console.error(`[SEND][Campaign ${campaignId}] paused, the email has a problem: ${problems.join(" ")}`);
+      await prisma.campaign.updateMany({ where: { id: campaignId, status: "sending" }, data: { status: "paused" } });
+      return false;
+    }
+    if (!html.includes("{{unsubscribe_url}}")) {
+      html = /<\/body>/i.test(html) ? html.replace(/<\/body>/i, `${UNSUB_FALLBACK}</body>`) : html + UNSUB_FALLBACK;
+    }
+    const replyTo = new Set<string>();
+    String(c.replyToEmail ?? "").split(",").map((e) => e.trim()).filter((e) => e.includes("@")).forEach((e) => replyTo.add(e.toLowerCase()));
+    if (c.replyToListId) {
+      const rows = await prisma.contact.findMany({
+        where: { status: "subscribed", contactLists: { some: { listId: Number(c.replyToListId) } } },
+        select: { email: true },
+      });
+      rows.forEach((row: any) => row.email?.includes("@") && replyTo.add(row.email.trim().toLowerCase()));
+    }
+    campaign = c;
+    template = html;
+    replyToAddresses = [...replyTo];
+    fromHeader = formatEmailWithDisplayName(c.fromName, c.fromEmail);
+    return true;
+  };
+  if (!(await loadEmail())) return;
 
   const rate = await sendRate();
   const baseSent = await prisma.emailEvent.count({ where: { campaignId, eventType: "sent" } });
@@ -511,6 +538,7 @@ async function processCampaign(campaignId: number) {
         // ponytail: fixed re-check interval; a pause/delete is noticed only after the wait ends.
         console.warn(`[SEND][Campaign ${campaignId}] daily send limit or SES quota used up, re-checking in ${QUOTA_WAIT_MS / 60_000} min`);
         await waitFor(campaignId, "daily_limit");
+        if (!(await loadEmail())) return;
         continue;
       }
     }
@@ -551,7 +579,8 @@ async function processCampaign(campaignId: number) {
         if (contact && contact.status !== "subscribed") return { r, outcome: "skipped" as const, error: `contact is ${contact.status}` };
 
         const unsubUrl = makeUnsubscribeUrl(r.email, campaignId);
-        const html = injectTracking(personalize(template, { ...contact, email: r.email }, unsubUrl), r.email, campaignId);
+        const personalHtml = personalize(template, { ...contact, email: r.email }, unsubUrl);
+        const html = injectTracking(personalHtml, r.email, campaignId);
         try {
           await sesv2Client.send(
             new SendEmailCommand({
@@ -562,7 +591,7 @@ async function processCampaign(campaignId: number) {
               Content: {
                 Simple: {
                   Subject: { Data: personalize(campaign.subject, { ...contact, email: r.email }, unsubUrl, true), Charset: "UTF-8" },
-                  Body: { Html: { Data: html, Charset: "UTF-8" } },
+                  Body: { Html: { Data: html, Charset: "UTF-8" }, Text: { Data: plainTextOf(personalHtml, unsubUrl), Charset: "UTF-8" } },
                   Headers: [
                     { Name: "List-Unsubscribe", Value: `<${unsubUrl}>` },
                     { Name: "List-Unsubscribe-Post", Value: "List-Unsubscribe=One-Click" },
@@ -653,6 +682,7 @@ async function processCampaign(campaignId: number) {
         await settleWrites();
         console.warn(`[SEND][Campaign ${campaignId}] SES daily quota refused, waiting ${QUOTA_WAIT_MS / 60_000} min`);
         await waitFor(campaignId, "aws_quota");
+        if (!(await loadEmail())) return;
         break;
       }
 

@@ -3,6 +3,8 @@ import { prisma } from "../prisma.js";
 import { getCached, setCache } from "../lib/analytics-cache.js";
 import contactsRouter from "./contacts.js";
 import { contactFieldError } from "../lib/contact-fields.js";
+import { isValidEmail, tidyEmail } from "../lib/candidates.js";
+import { listUsage } from "../lib/list-usage.js";
 
 export const crmRouter = Router();
 const router = crmRouter;
@@ -140,10 +142,11 @@ router.post("/api/contacts", async (req, res) => {
     const r = req.body;
     const trim = (v: any) => (typeof v === "string" ? v.trim() || null : null);
 
-    const email = trim(r.email)?.toLowerCase() ?? null;
+    const email = tidyEmail(r.email) || null;
     if (!email) {
       return res.status(400).json({ error: "Email is required" });
     }
+    if (!isValidEmail(email)) return res.status(400).json({ error: "That does not look like a real email address." });
     const fieldError = contactFieldError(r);
     if (fieldError) return res.status(400).json({ error: fieldError });
 
@@ -353,6 +356,13 @@ router.delete("/api/lists/:id", async (req, res) => {
   try {
     const id = Number(req.params.id);
     if (isNaN(id)) return res.status(400).json({ error: "Invalid list ID" });
+
+    // A list that a campaign still uses as its audience or as its "do not send to" list must stay: with it gone, an
+    // exclusion list protects nobody and the people on it get the email.
+    const usedBy = await listUsage(id);
+    if (usedBy.length > 0) {
+      return res.status(409).json({ error: `This list is used by ${usedBy.slice(0, 3).map((n) => `"${n}"`).join(", ")}${usedBy.length > 3 ? ` and ${usedBy.length - 3} more` : ""}. Finish or delete ${usedBy.length === 1 ? "that campaign" : "those campaigns"} first.` });
+    }
 
     // Delete associations in ContactList first, then the list itself
     await prisma.$transaction([

@@ -24,3 +24,12 @@ test("trims names that would not fit the column", () => {
   assert.equal(c.fullName?.length, 191);
   assert.equal(c.firstName?.length, 191);
 });
+
+test("pasted wrapping is removed and mailboxes that would bounce are dropped", async () => {
+  const { cleanCandidates, isValidEmail } = await import("./candidates.js");
+  const rows = ["<Ann@X.com>", "bob@x.com,", "mailto:cy@x.com", "dee@x.com.", "a@b.c", "e@x..com", "f@@x.com", "g h@x.com", "john@gmail.con", "UPPER@X.COM", "UPPER@x.com", "q@x.co.uk", "p.q+tag@x.com"].map((email) => ({ email }));
+  assert.deepEqual(cleanCandidates(rows).map((c) => c.email), ["ann@x.com", "bob@x.com", "cy@x.com", "dee@x.com", "john@gmail.con", "upper@x.com", "q@x.co.uk", "p.q+tag@x.com"]);
+  assert.equal(isValidEmail("a@b.c"), false);
+  assert.equal(isValidEmail("x".repeat(65) + "@x.com"), false);
+  assert.equal(isValidEmail(undefined), false);
+});
