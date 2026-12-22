@@ -2,6 +2,7 @@ import { Router } from "express";
 import { prisma } from "../prisma.js";
 import { getCached, setCache } from "../lib/analytics-cache.js";
 import contactsRouter from "./contacts.js";
+import { contactFieldError } from "../lib/contact-fields.js";
 
 export const crmRouter = Router();
 const router = crmRouter;
@@ -98,13 +99,15 @@ router.get("/api/contacts/stats", async (req, res) => {
     const cached = getCached(cacheKey);
     if (cached) return res.json(cached);
 
-    const [total, subscribed, unsubscribed, bounced] = await Promise.all([
+    const [total, subscribed, unsubscribed, bounced, sendable] = await Promise.all([
       prisma.contact.count({ where: baseWhere }),
       prisma.contact.count({ where: { ...baseWhere, status: "subscribed" } }),
       prisma.contact.count({ where: { ...baseWhere, status: "unsubscribed" } }),
       prisma.contact.count({ where: { ...baseWhere, status: "bounced" } }),
+      // Who a send would reach: the sender skips blocklisted contacts, so the campaign wizard counts with this.
+      prisma.contact.count({ where: { ...baseWhere, status: "subscribed", blocked: false } }),
     ]);
-    const result = { total, subscribed, unsubscribed, bounced };
+    const result = { total, subscribed, unsubscribed, bounced, sendable };
     setCache(cacheKey, result, 15 * 1000);
     res.json(result);
   } catch (err) {
@@ -141,6 +144,8 @@ router.post("/api/contacts", async (req, res) => {
     if (!email) {
       return res.status(400).json({ error: "Email is required" });
     }
+    const fieldError = contactFieldError(r);
+    if (fieldError) return res.status(400).json({ error: fieldError });
 
     const contact = await prisma.contact.create({
       data: {
@@ -163,6 +168,7 @@ router.post("/api/contacts", async (req, res) => {
         sms:         trim(r.sms),
         notes:       trim(r.notes),
         source:      trim(r.source),
+        tags:        trim(r.tags),
         ...(r.status ? { status: r.status } : {}),
       },
     });
@@ -538,9 +544,8 @@ router.get("/api/templates/:id", async (req, res) => {
 router.post("/api/templates", async (req, res) => {
   try {
     const { name, subject, contentHtml, previewText } = req.body;
-    if (!name || !contentHtml) {
-      return res.status(400).json({ error: "name and contentHtml required" });
-    }
+    if (!String(name ?? "").trim()) return res.status(400).json({ error: "Please give the template a name." });
+    if (!String(contentHtml ?? "").trim()) return res.status(400).json({ error: "The template has no content yet. Add some before saving." });
     const template = await prisma.template.create({
       data: { name, subject, contentHtml, previewText },
     });
@@ -554,6 +559,11 @@ router.post("/api/templates", async (req, res) => {
 router.put("/api/templates/:id", async (req, res) => {
   try {
     const { name, subject, contentHtml, previewText } = req.body;
+    // Never blank a saved template (the editor's code view once sent an empty body on Save).
+    if (contentHtml !== undefined && !String(contentHtml).trim()) {
+      return res.status(400).json({ error: "The template has no content, so it was not saved." });
+    }
+    if (name !== undefined && !String(name).trim()) return res.status(400).json({ error: "Please give the template a name." });
     const template = await prisma.template.update({
       where: { id: Number(req.params.id) },
       data: { name, subject, contentHtml, previewText },

@@ -23,10 +23,15 @@ async function request<T>(path: string, init?: RequestInit & { timeoutMs?: numbe
   let res: Response;
   try {
     res = await fetch(`${BASE}${path}`, { ...rest, headers, ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) });
-    if (res.ok) return (await res.json()) as T;
   } catch (e) {
     const slow = (e as Error)?.name === "TimeoutError";
     throw Object.assign(new Error(slow ? "The server took too long to answer." : "Could not reach the server."), { status: 0 });
+  }
+  // The server did answer: an unreadable reply is not "could not reach the server".
+  if (res.ok) {
+    return (await res.json().catch(() => {
+      throw Object.assign(new Error("The server sent a reply the app could not read. Refresh and check whether it was saved."), { status: res.status });
+    })) as T;
   }
   const body = await res.json().catch(() => ({}));
   // A refused account used to see an empty app with zeros everywhere; say why, once per page load.
@@ -82,7 +87,7 @@ export const api = {
       if (params?.listIds) qs.set("listIds", params.listIds);
       else if (params?.listId) qs.set("listId", String(params.listId));
       const suffix = qs.toString() ? `?${qs}` : "";
-      return request<{ total: number; subscribed: number; unsubscribed: number; bounced: number }>(`/contacts/stats${suffix}`);
+      return request<{ total: number; subscribed: number; unsubscribed: number; bounced: number; sendable: number }>(`/contacts/stats${suffix}`);
     },
     get: (id: string) => request<any>(`/contacts/${id}`),
     create: (data: any) => request<any>("/contacts", { method: "POST", body: JSON.stringify(data) }),

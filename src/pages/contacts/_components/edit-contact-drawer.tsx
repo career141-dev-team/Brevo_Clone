@@ -26,6 +26,8 @@ type FormState = {
   lastName: string;
   email: string;
   phone: string;
+  sms: string;
+  whatsapp: string;
   company: string;
   tags: string;
   status: string;
@@ -45,6 +47,8 @@ const INITIAL_FORM: FormState = {
   lastName: "",
   email: "",
   phone: "",
+  sms: "",
+  whatsapp: "",
   company: "",
   tags: "",
   status: "subscribed",
@@ -90,6 +94,8 @@ export default function EditContactDrawer({ open, onClose, contact, onSave }: Pr
         lastName: contact.lastName ?? "",
         email: contact.email ?? "",
         phone: contact.phone ?? "",
+        sms: contact.sms ?? "",
+        whatsapp: contact.whatsapp ?? "",
         company: contact.company ?? "",
         tags: contact.tags ?? "",
         status: contact.status ?? "subscribed",
@@ -125,6 +131,10 @@ export default function EditContactDrawer({ open, onClose, contact, onSave }: Pr
       toast.error("Please enter a valid email address");
       return;
     }
+    for (const [label, value] of [["First name", form.firstName], ["Last name", form.lastName]] as const) {
+      if (/[<>]/.test(value)) return void toast.error(`${label} can't contain < or >.`);
+      if (value.trim().length > 191) return void toast.error(`${label} must be 191 characters or fewer.`);
+    }
     if (!contact?.id) {
       toast.error("No contact selected");
       return;
@@ -136,6 +146,8 @@ export default function EditContactDrawer({ open, onClose, contact, onSave }: Pr
         lastName: form.lastName.trim() || null,
         email: form.email.trim(),
         phone: form.phone.trim() || null,
+        sms: form.sms.trim() || null,
+        whatsapp: form.whatsapp.trim() || null,
         company: form.company.trim() || null,
         tags: form.tags.trim() || null,
         status: form.status,
@@ -211,6 +223,7 @@ export default function EditContactDrawer({ open, onClose, contact, onSave }: Pr
                   placeholder="Enter first name"
                   value={form.firstName}
                   onChange={(e) => set("firstName", e.target.value)}
+                  maxLength={191}
                   className="h-9 text-sm"
                 />
               </div>
@@ -221,6 +234,7 @@ export default function EditContactDrawer({ open, onClose, contact, onSave }: Pr
                   placeholder="Enter last name"
                   value={form.lastName}
                   onChange={(e) => set("lastName", e.target.value)}
+                  maxLength={191}
                   className="h-9 text-sm"
                 />
               </div>
@@ -243,6 +257,30 @@ export default function EditContactDrawer({ open, onClose, contact, onSave }: Pr
                   placeholder="Enter phone number"
                   value={form.phone}
                   onChange={(e) => set("phone", e.target.value)}
+                  className="h-9 text-sm"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <FieldLabel>SMS</FieldLabel>
+                <Input
+                  type="tel"
+                  placeholder="+94 7XX XXX XXX"
+                  value={form.sms}
+                  onChange={(e) => set("sms", e.target.value)}
+                  maxLength={191}
+                  className="h-9 text-sm"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <FieldLabel>WHATSAPP</FieldLabel>
+                <Input
+                  type="tel"
+                  placeholder="+94 7XX XXX XXX"
+                  value={form.whatsapp}
+                  onChange={(e) => set("whatsapp", e.target.value)}
+                  maxLength={191}
                   className="h-9 text-sm"
                 />
               </div>

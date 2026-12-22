@@ -31,6 +31,7 @@ import {
 import { toast } from "sonner";
 import TemplatePickerModal from "@/components/TemplatePickerModal.tsx";
 import SimpleEditor from "@/components/SimpleEditor.tsx";
+import { safePreviewHtml } from "@/lib/email-preview.ts";
 
 export default function TemplatesPage() {
   const queryClient = useQueryClient();
@@ -279,7 +280,7 @@ export default function TemplatesPage() {
               <div className="h-32 bg-gray-50 dark:bg-gray-900 border-b relative overflow-hidden flex-shrink-0">
                 {template.contentHtml ? (
                   <iframe
-                    srcDoc={`${template.contentHtml}<style>body { overflow: hidden !important; margin: 0; padding: 0; }</style>`}
+                    srcDoc={`${safePreviewHtml(template.contentHtml)}<style>body { overflow: hidden !important; margin: 0; padding: 0; }</style>`}
                     sandbox="allow-same-origin"
                     className="absolute top-0 left-0 w-[400%] h-[400%] origin-top-left pointer-events-none border-none bg-white"
                     style={{ transform: "scale(0.25)" }}
@@ -388,7 +389,7 @@ export default function TemplatesPage() {
                     return (
                       <iframe
                         title="Live Template Preview"
-                        srcDoc={contentHtml ? `${contentHtml}<style>body { overflow-x: hidden !important; }</style>` : '<div style="padding: 20px; color: #888; font-family: sans-serif; text-align: center; margin-top: 40px;">Write HTML code in the editor to see your live preview here.</div>'}
+                        srcDoc={contentHtml ? `${safePreviewHtml(contentHtml)}<style>body { overflow-x: hidden !important; }</style>` : '<div style="padding: 20px; color: #888; font-family: sans-serif; text-align: center; margin-top: 40px;">Write HTML code in the editor to see your live preview here.</div>'}
                         sandbox="allow-same-origin"
                         style={{
                           width: `${100 / scale}%`,
@@ -548,7 +549,7 @@ export default function TemplatesPage() {
           <div className="flex-1 border bg-white rounded-md overflow-hidden relative mt-4">
             <iframe
               title="Template Preview"
-              srcDoc={previewHtml ? `${previewHtml}<style>body { overflow-x: hidden !important; }</style>` : ""}
+              srcDoc={previewHtml ? `${safePreviewHtml(previewHtml)}<style>body { overflow-x: hidden !important; }</style>` : ""}
               sandbox="allow-same-origin"
               className="w-full h-full border-none bg-white"
             />

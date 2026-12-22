@@ -227,7 +227,7 @@ export default function Career141Page() {
                   id="c141-query"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Describe the people, e.g. Junior software developers in Colombo"
+                  placeholder="Describe the people, e.g. Junior software developers (filter by location after the search)"
                   maxLength={500}
                   disabled={Boolean(blocked) || read.isPending}
                   className="h-12 pl-11 text-base"
@@ -1052,7 +1052,7 @@ function Results({ search, onChange }: { search: Career141Search; onChange: () =
           <Input
             value={filter.text}
             onChange={(e) => set({ text: e.target.value })}
-            placeholder="Search name, email, title or employer"
+            placeholder="Search name, email, title, employer or location"
             className="h-9 pl-8 bg-background"
             aria-label="Search the people found"
           />

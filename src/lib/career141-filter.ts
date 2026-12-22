@@ -5,7 +5,7 @@
 import type { Career141Row } from "./api.ts";
 
 export type RowFilter = {
-  text: string; // every word must appear in the name, email, title or employer
+  text: string; // every word must appear in the name, email, title, employer or location
   level: string; // "" = any
   kind: "" | Career141Row["kind"];
   hasPhone: boolean;
@@ -22,7 +22,8 @@ export function filterRows(rows: Career141Row[], f: RowFilter): Career141Row[] {
     if (f.kind && r.kind !== f.kind) return false;
     if (f.hasPhone && !r.phone?.trim()) return false;
     if (!words.length) return true;
-    const hay = [r.name, r.email, r.title, r.employer].join(" ").toLowerCase();
+    // Location too: CAREER141 ignores places in the query ("in Galle"), so this is how to narrow by one.
+    const hay = [r.name, r.email, r.title, r.employer, r.location].join(" ").toLowerCase();
     return words.every((w) => hay.includes(w));
   });
 }
