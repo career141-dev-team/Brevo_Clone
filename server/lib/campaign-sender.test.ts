@@ -11,7 +11,7 @@ type Opts = { failEmails?: string[]; unsubscribed?: string[]; blocked?: string[]
 function setup(emails: string[], opts: Opts = {}) {
   const campaign: any = {
     id: 1, status: "sending", subject: "Hi", fromName: "Me", fromEmail: "me@x.com",
-    templateHtml: "<body>Hello {{first_name}} <a href=\"https://a.com\">x</a></body>",
+    templateHtml: "<body>Hello {{first_name}} <a href=\"https://career141.com\">x</a></body>",
     replyToEmail: null, replyToListId: null, audienceType: "list", audienceListIds: "5", audienceId: 0, individualEmails: null, skipUnengaged: false,
   };
   const recs: Rec[] = [];
