@@ -4,7 +4,7 @@ import jwt from "jsonwebtoken";
 
 process.env.JWT_SECRET = "test-secret";
 process.env.APP_URL = "https://app.test";
-const { injectTracking } = await import("./tracking.js");
+const { injectTracking, extractTrackableUrls, makeShortClickUrl, verifyShortClickToken } = await import("./tracking.js");
 
 const destinations = (html: string) =>
   [...html.matchAll(/href="https:\/\/app\.test\/api\/track\/click\?t=([^"]+)"/g)].map((m) => (jwt.verify(m[1], "test-secret") as { url: string }).url);
@@ -21,4 +21,33 @@ test("leaves unsubscribe, attachment and non-http links alone", () => {
   assert.ok(out.includes(`href='https://app.test/uploads/f.pdf'`));
   assert.ok(out.includes(`href="mailto:a@b.com"`));
   assert.equal(destinations(out).length, 0);
+});
+
+test("open pixel does not use display:none (spam filter trigger)", () => {
+  const out = injectTracking("<body><p>Hello</p></body>", "r@x.com", 7);
+  assert.match(out, /\/api\/track\/open\?t=/);
+  assert.doesNotMatch(out, /display\s*:\s*none/i);
+});
+
+test("short HMAC click links are compact, verifiable, and reject tampering", () => {
+  const urls = extractTrackableUrls(`<a href="https://career141.com/jobs/123?a=1&amp;b=2">Apply</a> <a href="https://app.test/api/unsubscribe?token=1">Unsub</a>`);
+  assert.deepEqual(urls, ["https://career141.com/jobs/123?a=1&b=2"]);
+
+  const linkMap = new Map([[urls[0], 42]]);
+  const out = injectTracking(`<body><a href="https://career141.com/jobs/123?a=1&amp;b=2">Apply</a></body>`, "r@x.com", 7, { linkMap, contactId: 98765 });
+  const m = out.match(/href="https:\/\/app\.test\/api\/track\/c\/([^"]+)"/);
+  assert.ok(m, "should emit compact /api/track/c/<token> link");
+  assert.ok(m[0].length < 85, `short link should be compact, got ${m[0].length} chars`);
+
+  const parsed = verifyShortClickToken(m[1]);
+  assert.deepEqual(parsed, { linkId: 42, contactId: 98765, email: null });
+
+  // Tampered signature must be rejected
+  const tampered = m[1].slice(0, -1) + (m[1].endsWith("A") ? "B" : "A");
+  assert.equal(verifyShortClickToken(tampered), null);
+
+  // Fallback without contactId encodes email cleanly
+  const emailUrl = makeShortClickUrl(42, "User@Example.com", null);
+  const emToken = emailUrl.split("/api/track/c/")[1];
+  assert.deepEqual(verifyShortClickToken(emToken), { linkId: 42, contactId: null, email: "user@example.com" });
 });

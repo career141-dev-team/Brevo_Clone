@@ -1,0 +1,154 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Career141 email - SES reputation alarms, SNS webhook failure alarm, and SQS Dead-Letter Queue
+  for the ses-events webhook subscription. Deploy in ap-south-1 (where SES and SNS live).
+  All resources stay within AWS Free Tier (standard CloudWatch alarms, SQS DLQ, standard SNS).
+
+Parameters:
+  AlertEmail1:
+    Type: String
+    Default: sanjeev@career141.com
+  SesEventsTopicArn:
+    Type: String
+    Default: arn:aws:sns:ap-south-1:266235178551:ses-events
+  SesEventsTopicName:
+    Type: String
+    Default: ses-events
+
+Resources:
+  # Dead-Letter Queue for failed SNS webhook deliveries to email.career141.com/api/webhooks/ses.
+  # Keeps undelivered Bounce/Complaint/Delivery events for 14 days instead of dropping them on VPS restarts.
+  SesWebhookDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: career141-ses-webhook-dlq
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  SesWebhookDlqPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref SesWebhookDlq
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowSnsSesEventsToSendToDlq
+            Effect: Allow
+            Principal:
+              Service: sns.amazonaws.com
+            Action: sqs:SendMessage
+            Resource: !GetAtt SesWebhookDlq.Arn
+            Condition:
+              ArnEquals:
+                aws:SourceArn: !Ref SesEventsTopicArn
+
+  # Standard SNS topic (no CMK cost; CloudWatch cannot publish to alias/aws/sns).
+  SesAlertsTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: career141-ses-alerts
+      DisplayName: Career141 SES Alerts
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertEmail1
+
+  SesAlertsTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref SesAlertsTopic
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowCloudWatchAlarmsPublish
+            Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref SesAlertsTopic
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+
+  # Early warning at 3% bounce rate (before Brevo app 4% auto-pause and AWS 5% review).
+  SesBounceRateAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: career141-ses-bounce-rate-high
+      AlarmDescription: SES account bounce rate exceeded 3 percent in ap-south-1 (AWS review starts at 5 percent).
+      Namespace: AWS/SES
+      MetricName: Reputation.BounceRate
+      Statistic: Maximum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 0.03
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref SesAlertsTopic
+
+  # Early warning at 0.08% complaint rate (before Brevo app 0.1% auto-pause and AWS 0.1% review).
+  SesComplaintRateAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: career141-ses-complaint-rate-high
+      AlarmDescription: SES account complaint rate exceeded 0.08 percent in ap-south-1 (AWS review starts at 0.1 percent).
+      Namespace: AWS/SES
+      MetricName: Reputation.ComplaintRate
+      Statistic: Maximum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 0.0008
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref SesAlertsTopic
+
+  # Alerts if SNS fails to deliver any SES webhook notification to email.career141.com.
+  SnsWebhookFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: career141-sns-webhook-delivery-failed
+      AlarmDescription: SNS failed to deliver one or more ses-events webhook notifications to email.career141.com.
+      Namespace: AWS/SNS
+      MetricName: NumberOfNotificationsFailed
+      Dimensions:
+        - Name: TopicName
+          Value: !Ref SesEventsTopicName
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref SesAlertsTopic
+
+  # Alerts if any failed webhook event lands in the SQS Dead-Letter Queue.
+  SesWebhookDlqAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: career141-ses-webhook-dlq-not-empty
+      AlarmDescription: One or more undelivered SES webhook events are sitting in career141-ses-webhook-dlq.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions:
+        - Name: QueueName
+          Value: !GetAtt SesWebhookDlq.QueueName
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref SesAlertsTopic
+
+Outputs:
+  SesWebhookDlqArn:
+    Value: !GetAtt SesWebhookDlq.Arn
+    Description: SQS Dead-Letter Queue ARN to attach to the ses-events HTTPS subscription.
+  SesAlertsTopicArn:
+    Value: !Ref SesAlertsTopic
+    Description: SNS topic ARN receiving CloudWatch alarm notifications.

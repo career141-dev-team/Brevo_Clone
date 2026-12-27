@@ -3,10 +3,11 @@ import { SendEmailCommand } from "@aws-sdk/client-sesv2";
 import { GetSendQuotaCommand } from "@aws-sdk/client-ses";
 import { prisma } from "../prisma.js";
 import { sesClient, sesv2Client } from "./ses.js";
-import { injectTracking, makeUnsubscribeUrl } from "./tracking.js";
+import { extractTrackableUrls, hashTrackUrl, injectTracking, makeUnsubscribeUrl } from "./tracking.js";
 import { hostEmbeddedImages } from "./embedded-images.js";
 import { checkEmailContent, plainTextOf } from "./content-check.js";
 import { isValidEmail, tidyEmail } from "./candidates.js";
+import { filterRecipientsByHygiene } from "./email-hygiene.js";
 import { parseIds } from "./list-usage.js";
 import { DAILY_SEND_LIMIT, MONTHLY_SEND_LIMIT, estimateFinish, remainingSends, reputationAlarm, sendUsage } from "./send-limits.js";
 
@@ -304,9 +305,10 @@ export async function dispatchCampaign(campaignId: number, mode: "send" | "resum
   const sentRows = await prisma.emailEvent.findMany({ where: { campaignId, eventType: "sent" }, select: { email: true } });
   const alreadySentSet = new Set<string>(sentRows.map((e: any) => e.email.toLowerCase()));
 
-  // Everyone is queued. The worker paces itself to the SES daily quota and waits for it to refill on its own, instead
-  // of capping here and leaving the rest stranded until someone presses /resume.
-  const recipients = (await resolveAudience(campaign)).filter((r) => !alreadySentSet.has(r.email));
+  // Everyone is queued after passing free email hygiene (typo/role/DNS MX check). Dead domains are recorded as
+  // skipped instead of queued so SES never attempts delivery or absorbs hard bounces.
+  const rawRecipients = (await resolveAudience(campaign)).filter((r) => !alreadySentSet.has(r.email));
+  const { clean: recipients, skipped: hygieneSkipped } = await filterRecipientsByHygiene(rawRecipients);
 
   // Rows still queued (or failed) from an earlier run whose address has since left the audience - the list was changed
   // while the campaign was paused, or after a failed start - must not go out: the snapshot below only adds, so the
@@ -316,6 +318,21 @@ export async function dispatchCampaign(campaignId: number, mode: "send" | "resum
   const stale = pending.filter((r: any) => !wanted.has(String(r.email).toLowerCase())).map((r: any) => r.id);
   for (let i = 0; i < stale.length; i += 5000) {
     await prisma.campaignRecipient.deleteMany({ where: { id: { in: stale.slice(i, i + 5000) } } });
+  }
+
+  // Record hygiene-skipped rows explicitly so campaign analytics/progress shows why they were excluded.
+  for (let i = 0; i < hygieneSkipped.length; i += 5000) {
+    const chunk = hygieneSkipped.slice(i, i + 5000);
+    await prisma.campaignRecipient.createMany({
+      data: chunk.map(({ recipient, reason }) => ({
+        campaignId,
+        contactId: recipient.contactId,
+        email: recipient.email,
+        status: "skipped",
+        error: `hygiene:${reason}`,
+      })),
+      skipDuplicates: true,
+    });
   }
 
   // Snapshot first (idempotent) so a failure here can never leave a half-built audience being sent.
@@ -355,6 +372,9 @@ export async function dispatchCampaign(campaignId: number, mode: "send" | "resum
   void runCampaign(campaignId);
   const total = await prisma.campaignRecipient.count({ where: { campaignId } });
   const warnings = [...check.warnings];
+  if (hygieneSkipped.length > 0) {
+    warnings.push(`Skipped ${hygieneSkipped.length} risky/dead email address${hygieneSkipped.length === 1 ? "" : "es"} before sending (typo, system role, or dead domain).`);
+  }
   if (caps.dailyLeft !== null && queued > caps.dailyLeft) {
     warnings.push(`Your daily limit lets ${caps.dailyLeft} go today. The other ${queued - caps.dailyLeft} go out by themselves over the next days.`);
   }
@@ -458,6 +478,47 @@ export async function resumeSendingCampaigns() {
   for (const c of stuck) void runCampaign(c.id);
 }
 
+const PERSONAL_MERGE_RE = /{{(first_name|last_name|full_name|company|designation|email)}}/;
+const UNSUB_SENTINEL = "__UNSUB_URL_SENTINEL__";
+
+/** Pre-registers a campaign's unique destination URLs in campaign_links for compact ~60-char click links. */
+async function registerCampaignLinks(campaignId: number, html: string): Promise<Map<string, number>> {
+  const map = new Map<string, number>();
+  if (!prisma.campaignLink) return map;
+  const urls = extractTrackableUrls(html).filter((u) => u.length <= 2000);
+  if (urls.length === 0) return map;
+  try {
+    await prisma.campaignLink.createMany({
+      data: urls.map((url) => ({ campaignId, urlHash: hashTrackUrl(url), url })),
+      skipDuplicates: true,
+    });
+    const rows = await prisma.campaignLink.findMany({
+      where: { campaignId, urlHash: { in: urls.map(hashTrackUrl) } },
+      select: { id: true, url: true },
+    });
+    for (const row of rows) map.set(row.url, row.id);
+  } catch (err) {
+    // Non-fatal fallback: injectTracking falls back to legacy JWT links if campaign_links is unavailable.
+    console.warn(`[SEND][Campaign ${campaignId}] short link registration failed, falling back to JWT links:`, err);
+  }
+  return map;
+}
+
+function buildEmailHeaders(campaignId: number, unsubUrl: string) {
+  const mailto = (process.env.UNSUBSCRIBE_MAILTO ?? "").trim();
+  const listUnsubValue = mailto
+    ? `<${unsubUrl}>, <mailto:${mailto}?subject=Unsubscribe>`
+    : `<${unsubUrl}>`;
+  return [
+    { Name: "List-Unsubscribe", Value: listUnsubValue },
+    { Name: "List-Unsubscribe-Post", Value: "List-Unsubscribe=One-Click" },
+    // Required by Google Postmaster Tools for per-campaign spam-rate reporting.
+    { Name: "Feedback-ID", Value: `${campaignId}:campaign:career141:ses` },
+    { Name: "Precedence", Value: "bulk" },
+    { Name: "Auto-Submitted", Value: "auto-generated" },
+  ];
+}
+
 async function processCampaign(campaignId: number) {
   const first = await prisma.campaign.findUnique({ where: { id: campaignId } });
   if (!first || first.status !== "sending") return;
@@ -467,6 +528,9 @@ async function processCampaign(campaignId: number) {
   let template = "";
   let replyToAddresses: string[] = [];
   let fromHeader = "";
+  let linkMap = new Map<string, number>();
+  let staticPlainTemplate: string | null = null;
+  let staticSubject: string | null = null;
   // Reads the email's own settings (body, subject, sender, reply-to) and checks them again. Runs at the start and after
   // every long wait: a worker asleep in a daily-limit wait used to wake and keep sending the OLD email after it was
   // paused, fixed and resumed, because it read the campaign only once. A problem pauses the campaign instead.
@@ -496,6 +560,14 @@ async function processCampaign(campaignId: number) {
     template = html;
     replyToAddresses = [...replyTo];
     fromHeader = formatEmailWithDisplayName(c.fromName, c.fromEmail);
+    linkMap = await registerCampaignLinks(campaignId, html);
+    // Precompute plain-text once for static templates (e.g. Talent Pulse) so we don't parse 80 KB HTML per recipient.
+    staticPlainTemplate = PERSONAL_MERGE_RE.test(html)
+      ? null
+      : plainTextOf(html.replace(/{{unsubscribe_url}}/g, UNSUB_SENTINEL), UNSUB_SENTINEL);
+    staticSubject = PERSONAL_MERGE_RE.test(c.subject ?? "") || (c.subject ?? "").includes("{{unsubscribe_url}}")
+      ? null
+      : String(c.subject ?? "").replace(/\s+/g, " ");
     return true;
   };
   if (!(await loadEmail())) return;
@@ -579,8 +651,14 @@ async function processCampaign(campaignId: number) {
         if (contact && contact.status !== "subscribed") return { r, outcome: "skipped" as const, error: `contact is ${contact.status}` };
 
         const unsubUrl = makeUnsubscribeUrl(r.email, campaignId);
-        const personalHtml = personalize(template, { ...contact, email: r.email }, unsubUrl);
-        const html = injectTracking(personalHtml, r.email, campaignId);
+        const personalHtml = staticPlainTemplate !== null
+          ? template.replace(/{{unsubscribe_url}}/g, unsubUrl)
+          : personalize(template, { ...contact, email: r.email }, unsubUrl);
+        const html = injectTracking(personalHtml, r.email, campaignId, { linkMap, contactId: r.contactId });
+        const textBody = staticPlainTemplate !== null
+          ? staticPlainTemplate.replaceAll(UNSUB_SENTINEL, unsubUrl)
+          : plainTextOf(personalHtml, unsubUrl);
+        const subjectLine = staticSubject ?? personalize(campaign.subject, { ...contact, email: r.email }, unsubUrl, true);
         try {
           await sesv2Client.send(
             new SendEmailCommand({
@@ -590,12 +668,9 @@ async function processCampaign(campaignId: number) {
               ConfigurationSetName: "career141-tracking",
               Content: {
                 Simple: {
-                  Subject: { Data: personalize(campaign.subject, { ...contact, email: r.email }, unsubUrl, true), Charset: "UTF-8" },
-                  Body: { Html: { Data: html, Charset: "UTF-8" }, Text: { Data: plainTextOf(personalHtml, unsubUrl), Charset: "UTF-8" } },
-                  Headers: [
-                    { Name: "List-Unsubscribe", Value: `<${unsubUrl}>` },
-                    { Name: "List-Unsubscribe-Post", Value: "List-Unsubscribe=One-Click" },
-                  ],
+                  Subject: { Data: subjectLine, Charset: "UTF-8" },
+                  Body: { Html: { Data: html, Charset: "UTF-8" }, Text: { Data: textBody, Charset: "UTF-8" } },
+                  Headers: buildEmailHeaders(campaignId, unsubUrl),
                 },
               },
               EmailTags: [{ Name: "campaign_id", Value: String(campaignId) }],
@@ -638,7 +713,12 @@ async function processCampaign(campaignId: number) {
       }
 
       // Results are saved in the background while the next chunk goes out, so DB latency doesn't eat the 1s window.
-      // At-least-once: a crash before this write re-sends at most this chunk on resume.
+      // Lease renewal runs concurrently with SES sends on the chunk, and totalRecipients updates every 5 chunks
+      // (plus on end of page / finish) to avoid write-locking the campaign row on every single second.
+      const isLastChunkOfPage = i + rate >= page.length;
+      const chunkIdx = Math.floor(i / rate);
+      const shouldSyncCounter = sent.length > 0 && (isLastChunkOfPage || chunkIdx % 5 === 4);
+      const leasePromise = claimLease(campaignId).catch(() => false);
       await settleWrites();
       writes = Promise.all([
         ...(sent.length > 0
@@ -648,8 +728,9 @@ async function processCampaign(campaignId: number) {
                 data: sent.map((x) => ({ email: x.r.email, campaignId, eventType: "sent", dedupKey: `sent:${campaignId}:${x.r.email}` })),
                 skipDuplicates: true,
               }),
-              // Live counter the campaigns UI reads while a send is in progress.
-              prisma.campaign.update({ where: { id: campaignId }, data: { totalRecipients: liveTotal } }).catch(() => {}),
+              ...(shouldSyncCounter
+                ? [prisma.campaign.update({ where: { id: campaignId }, data: { totalRecipients: liveTotal } }).catch(() => {})]
+                : []),
             ]
           : []),
         ...[...byReason.values()].map((g) => prisma.campaignRecipient.updateMany({ where: { id: { in: g.ids } }, data: { status: g.status, error: g.error } })),
@@ -695,13 +776,7 @@ async function processCampaign(campaignId: number) {
       }
       backoff = 0;
 
-      // ponytail: fixed one-second slots (chunk size == rate, takeSendSlot); a token bucket would smooth bursts.
-      // The lease is renewed before the next chunk, while its slot is still a second away, and the next chunk only goes
-      // once it is known to be ours: a Pause (or delete) stops the send before the next chunk instead of after a whole
-      // page (~120 emails), a page slower than LEASE_MS can't let a second container re-send rows not yet saved, and a
-      // DB error here stops this worker (the sweep restarts it) instead of an unhandled rejection taking the process
-      // down (N5).
-      const stillOurs = await claimLease(campaignId).catch(() => false);
+      const stillOurs = await leasePromise;
       if (!stillOurs) {
         await settleWrites();
         await finishIfNoneLeft(campaignId);

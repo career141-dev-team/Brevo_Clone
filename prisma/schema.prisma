@@ -278,3 +278,15 @@ model EmailDomain {
 
   @@map("email_domains")
 }
+
+model CampaignLink {
+  id         Int      @id @default(autoincrement())
+  campaignId Int
+  urlHash    String   @db.Char(32)
+  url        String   @db.VarChar(2000)
+  createdAt  DateTime @default(now())
+
+  @@unique([campaignId, urlHash])
+  @@index([campaignId])
+  @@map("campaign_links")
+}

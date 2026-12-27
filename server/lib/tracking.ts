@@ -1,3 +1,4 @@
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import jwt from "jsonwebtoken";
 
 if (!process.env.JWT_SECRET) {
@@ -20,10 +21,90 @@ function makeOpenPixelUrl(email: string, campaignId: number | null): string {
   return `${APP_URL()}/api/track/open?t=${token}`;
 }
 
-/** Rewrites a destination URL into a tracked click-redirect URL */
+/** Legacy JWT click-redirect URL (kept for test sends and callers without pre-registered CampaignLink rows). */
 function makeClickUrl(email: string, campaignId: number | null, destinationUrl: string): string {
   const token = jwt.sign({ email, campaignId, url: destinationUrl }, JWT_SECRET, { expiresIn: "2y" });
   return `${APP_URL()}/api/track/click?t=${token}`;
+}
+
+/** Deterministic 32-char hex hash of a destination URL (used for unique indexing in campaign_links). */
+export function hashTrackUrl(url: string): string {
+  return createHash("md5").update(url).digest("hex");
+}
+
+function signShortPayload(payload: string): string {
+  return createHmac("sha256", JWT_SECRET).update(payload).digest().subarray(0, 9).toString("base64url");
+}
+
+/**
+ * Compact HMAC-signed click-redirect URL (~60 chars vs ~400 chars for JWT).
+ * Format: <APP_URL>/api/track/c/<linkIdBase36>.<recipientKey>.<hmac12>
+ */
+export function makeShortClickUrl(linkId: number, email: string, contactId?: number | null): string {
+  const recipientKey =
+    typeof contactId === "number" && Number.isInteger(contactId) && contactId > 0
+      ? `c${contactId.toString(36)}`
+      : `e${Buffer.from(email.trim().toLowerCase(), "utf8").toString("base64url")}`;
+  const payload = `${linkId.toString(36)}.${recipientKey}`;
+  const sig = signShortPayload(payload);
+  return `${APP_URL()}/api/track/c/${payload}.${sig}`;
+}
+
+export function verifyShortClickToken(
+  token: string,
+): { linkId: number; contactId: number | null; email: string | null } | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [linkPart, recipientKey, sig] = parts;
+  if (!linkPart || !recipientKey || !sig) return null;
+  const expected = signShortPayload(`${linkPart}.${recipientKey}`);
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+
+  const linkId = Number.parseInt(linkPart, 36);
+  if (!Number.isInteger(linkId) || linkId <= 0) return null;
+
+  if (recipientKey.startsWith("c")) {
+    const contactId = Number.parseInt(recipientKey.slice(1), 36);
+    if (!Number.isInteger(contactId) || contactId <= 0) return null;
+    return { linkId, contactId, email: null };
+  }
+  if (recipientKey.startsWith("e")) {
+    try {
+      const email = Buffer.from(recipientKey.slice(1), "base64url").toString("utf8").trim().toLowerCase();
+      if (!email || !email.includes("@")) return null;
+      return { linkId, contactId: null, email };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+const HREF_RE = /href\s*=\s*(["'])\s*(https?:\/\/[^"']+?)\s*\1/gi;
+
+function shouldSkipTracking(url: string): boolean {
+  return (
+    url.includes("/api/track/") ||
+    url.includes("/api/unsubscribe") ||
+    url.includes("/api/download") ||
+    url.includes("/uploads/") ||
+    url.includes("r2.dev") ||
+    url.includes("r2.cloudflarestorage.com")
+  );
+}
+
+/** Collects every unique destination URL in an HTML template that injectTracking will rewrite. */
+export function extractTrackableUrls(html: string): string[] {
+  const urls = new Set<string>();
+  for (const m of html.matchAll(HREF_RE)) {
+    const url = m[2];
+    if (!shouldSkipTracking(url)) {
+      urls.add(url.replace(/&amp;/g, "&"));
+    }
+  }
+  return [...urls];
 }
 
 // 1×1 transparent GIF (35 bytes)
@@ -32,29 +113,38 @@ export const PIXEL_GIF = Buffer.from(
   "base64",
 );
 
+export type TrackingOptions = {
+  linkMap?: Map<string, number>;
+  contactId?: number | null;
+};
+
 /**
  * Rewrites every <a href="..."> in the HTML through the click-tracker,
  * then appends the open-tracking pixel just before </body>.
+ * When `opts.linkMap` provides pre-registered CampaignLink ids, emits compact HMAC URLs (/api/track/c/...).
  */
-export function injectTracking(html: string, email: string, campaignId: number | null): string {
-  // Rewrite links — skip unsubscribe, tracking, uploads, R2 CDN, and /api/download links
+export function injectTracking(
+  html: string,
+  email: string,
+  campaignId: number | null,
+  opts?: TrackingOptions,
+): string {
+  const linkMap = opts?.linkMap;
+  const contactId = opts?.contactId ?? null;
   // Single quotes and spaces around "=" are matched too: templates pasted or imported with href='...' sent untracked links.
-  const tracked = html.replace(/href\s*=\s*(["'])\s*(https?:\/\/[^"']+?)\s*\1/gi, (match, _q: string, url: string) => {
-    if (
-      url.includes("/api/track/") ||
-      url.includes("/api/unsubscribe") ||
-      url.includes("/api/download") ||
-      url.includes("/uploads/") ||
-      url.includes("r2.dev") ||
-      url.includes("r2.cloudflarestorage.com")
-    ) {
-      return match;
-    }
+  const tracked = html.replace(HREF_RE, (match, _q: string, url: string) => {
+    if (shouldSkipTracking(url)) return match;
     // Attribute values are HTML-escaped (&amp;): the redirect must go to the real URL.
-    return `href="${makeClickUrl(email, campaignId, url.replace(/&amp;/g, "&"))}"`;
+    const cleanUrl = url.replace(/&amp;/g, "&");
+    const linkId = linkMap?.get(cleanUrl);
+    if (linkId !== undefined) {
+      return `href="${makeShortClickUrl(linkId, email, contactId)}"`;
+    }
+    return `href="${makeClickUrl(email, campaignId, cleanUrl)}"`;
   });
 
-  const pixelTag = `<img src="${makeOpenPixelUrl(email, campaignId)}" width="1" height="1" border="0" style="display:none;width:1px;height:1px" alt="" />`;
+  // No `display:none`: spam filters (SpamAssassin/Outlook) flag display:none 1x1 tracking pixels.
+  const pixelTag = `<img src="${makeOpenPixelUrl(email, campaignId)}" width="1" height="1" border="0" alt="" style="width:1px;height:1px;border:0;outline:none;text-decoration:none;" />`;
   if (/<\/body>/i.test(tracked)) {
     return tracked.replace(/<\/body>/i, `${pixelTag}</body>`);
   }

@@ -15,9 +15,6 @@ Parameters:
   AlertEmail1:
     Type: String
     Default: sanjeev@career141.com
-  AlertEmail2:
-    Type: String
-    Default: uzmaan@career141.com
   AppUser:
     Type: String
     Default: brevo-sender
@@ -43,13 +40,13 @@ Resources:
         CostTypes: { IncludeCredit: false, IncludeRefund: false }
       NotificationsWithSubscribers:
         - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 20, ThresholdType: PERCENTAGE }
-          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail1 }, { SubscriptionType: EMAIL, Address: !Ref AlertEmail2 }]
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail1 }]
         - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 60, ThresholdType: PERCENTAGE }
-          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail1 }, { SubscriptionType: EMAIL, Address: !Ref AlertEmail2 }]
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail1 }]
         - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE }
-          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail1 }, { SubscriptionType: EMAIL, Address: !Ref AlertEmail2 }]
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail1 }]
         - Notification: { NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE }
-          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail1 }, { SubscriptionType: EMAIL, Address: !Ref AlertEmail2 }]
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail1 }]
 
   DailyBudget:
     Type: AWS::Budgets::Budget
@@ -62,7 +59,7 @@ Resources:
         CostTypes: { IncludeCredit: false, IncludeRefund: false }
       NotificationsWithSubscribers:
         - Notification: { NotificationType: ACTUAL, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE }
-          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail1 }, { SubscriptionType: EMAIL, Address: !Ref AlertEmail2 }]
+          Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail1 }]
 
   # At the monthly limit the app's AWS user loses SES send permission until the next month (Budgets detaches it then).
   StopSendingAtLimit:
@@ -80,7 +77,6 @@ Resources:
           Users: [!Ref AppUser]
       Subscribers:
         - { Type: EMAIL, Address: !Ref AlertEmail1 }
-        - { Type: EMAIL, Address: !Ref AlertEmail2 }
 
   # The switches that cost money by themselves. IAM cannot restrict the root user, so this protects every other
   # login: use one in the admins group below for daily work, and keep root (with MFA) for emergencies.

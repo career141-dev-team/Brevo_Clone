@@ -2,7 +2,7 @@ import { Router } from "express";
 import express from "express";
 import jwt from "jsonwebtoken";
 import { prisma } from "../prisma.js";
-import { JWT_SECRET, PIXEL_GIF } from "../lib/tracking.js";
+import { JWT_SECRET, PIXEL_GIF, verifyShortClickToken } from "../lib/tracking.js";
 import { verifySnsMessage } from "../lib/sns.js";
 
 export const eventsRouter = Router();
@@ -52,7 +52,13 @@ router.post(
     }
 
     if (body.Type === "Notification") {
-      const msg = JSON.parse(body.Message);
+      let msg: any;
+      try {
+        msg = JSON.parse(body.Message);
+      } catch {
+        // SES sends a plain-text validation ping when an SNS event destination is added or updated.
+        return res.status(200).json({ ok: true });
+      }
       // AWS SES uses `notificationType` for old format, `eventType` for new format
       const type: string = msg.notificationType || msg.eventType || "";
 
@@ -82,6 +88,18 @@ router.post(
       if (type === "Bounce" && msg.bounce?.bounceType === "Permanent") {
         await prisma.contact.updateMany({ where: { email }, data: { status: "bounced" } });
         await recordEvent(email, campaignId, "bounced");
+      } else if (type === "Bounce") {
+        // Soft (Transient/Undetermined) bounce: log under "delayed" so analytics sees it without needing a schema
+        // migration, and promote to permanent "bounced" once an address soft-bounces 3 times across sends.
+        const subType = String(msg.bounce?.bounceSubType || "Transient").slice(0, 60);
+        await recordEvent(email, campaignId, "delayed", { userAgent: `soft-bounce:${subType}` });
+        const softCount = await prisma.emailEvent.count({
+          where: { email, eventType: "delayed", userAgent: { startsWith: "soft-bounce:" } },
+        });
+        if (softCount >= 3) {
+          await prisma.contact.updateMany({ where: { email }, data: { status: "bounced" } });
+          await recordEvent(email, campaignId, "bounced");
+        }
       } else if (type === "Complaint") {
         await prisma.contact.updateMany({ where: { email }, data: { status: "complained" } });
         await recordEvent(email, campaignId, "complained");
@@ -136,7 +154,76 @@ router.get("/api/track/open", async (req, res) => {
   }
 });
 
-// ── Click Tracking (redirect endpoint) ───────────────────────────────
+// ── Click Tracking (redirect endpoints) ──────────────────────────────
+
+// In-memory cache for CampaignLink lookups so click bursts don't hammer TiDB.
+const linkCache = new Map<number, { campaignId: number; url: string }>();
+const MAX_LINK_CACHE = 5000;
+
+async function recordClickAndRedirect(
+  res: express.Response,
+  req: express.Request,
+  who: string,
+  campaignId: number | null,
+  url: string,
+) {
+  // Tracked links are always http(s); refuse javascript:, data: and the like even from a valid token.
+  if (!/^https?:\/\//i.test(url)) return res.status(400).send("Invalid link.");
+
+  // A click means the email was opened, even when the pixel was blocked or dropped as an Apple Mail privacy open;
+  // without this click-to-open went over 100%. The open's dedupKey keeps it to one per contact. Not within
+  // SCANNER_WINDOW_MS of sending: Safe Links and Mimecast follow every link on delivery, and each scanned email
+  // then counted as an open (QA re-check 8 Nov, N4).
+  const impliedOpen = async () => {
+    if (!campaignId) return;
+    const sent = await prisma.emailEvent.findFirst({ where: { campaignId, email: who, eventType: "sent" }, select: { timestamp: true } });
+    if (sent && Date.now() - sent.timestamp.getTime() < SCANNER_WINDOW_MS) return;
+    await recordEvent(who, campaignId, "opened");
+  };
+  await Promise.all([
+    // Log the click event (allow multiple clicks)
+    recordEvent(who, campaignId, "clicked", { url, userAgent: req.headers["user-agent"]?.slice(0, 500) ?? null }, false),
+    impliedOpen(),
+  ]);
+  return res.redirect(302, url);
+}
+
+router.get("/api/track/c/:token", async (req, res) => {
+  const token = String(req.params.token ?? "");
+  const parsed = verifyShortClickToken(token);
+  if (!parsed) return res.status(400).send("Invalid tracking link.");
+
+  try {
+    let link = linkCache.get(parsed.linkId);
+    if (!link) {
+      const row = await prisma.campaignLink.findUnique({
+        where: { id: parsed.linkId },
+        select: { campaignId: true, url: true },
+      });
+      if (!row) return res.status(404).send("Link not found.");
+      link = { campaignId: row.campaignId, url: row.url };
+      if (linkCache.size >= MAX_LINK_CACHE) linkCache.clear();
+      linkCache.set(parsed.linkId, link);
+    }
+
+    let who = parsed.email;
+    if (!who && parsed.contactId) {
+      const contact = await prisma.contact.findUnique({
+        where: { id: parsed.contactId },
+        select: { email: true },
+      });
+      who = contact?.email?.toLowerCase() ?? null;
+    }
+
+    if (!who) {
+      if (!/^https?:\/\//i.test(link.url)) return res.status(400).send("Invalid link.");
+      return res.redirect(302, link.url);
+    }
+    return await recordClickAndRedirect(res, req, who, link.campaignId, link.url);
+  } catch {
+    return res.status(400).send("Invalid tracking link.");
+  }
+});
 
 router.get("/api/track/click", async (req, res) => {
   const { t } = req.query as { t?: string };
@@ -148,26 +235,7 @@ router.get("/api/track/click", async (req, res) => {
       campaignId: number | null;
       url: string;
     };
-    // Tracked links are always http(s); refuse javascript:, data: and the like even from a valid token.
-    if (!/^https?:\/\//i.test(url)) return res.status(400).send("Invalid link.");
-
-    const who = email.toLowerCase();
-    // A click means the email was opened, even when the pixel was blocked or dropped as an Apple Mail privacy open;
-    // without this click-to-open went over 100%. The open's dedupKey keeps it to one per contact. Not within
-    // SCANNER_WINDOW_MS of sending: Safe Links and Mimecast follow every link on delivery, and each scanned email
-    // then counted as an open (QA re-check 8 Nov, N4).
-    const impliedOpen = async () => {
-      if (!campaignId) return;
-      const sent = await prisma.emailEvent.findFirst({ where: { campaignId, email: who, eventType: "sent" }, select: { timestamp: true } });
-      if (sent && Date.now() - sent.timestamp.getTime() < SCANNER_WINDOW_MS) return;
-      await recordEvent(who, campaignId, "opened");
-    };
-    await Promise.all([
-      // Log the click event (allow multiple clicks)
-      recordEvent(who, campaignId, "clicked", { url, userAgent: req.headers["user-agent"]?.slice(0, 500) ?? null }, false),
-      impliedOpen(),
-    ]);
-    return res.redirect(302, url);
+    return await recordClickAndRedirect(res, req, email.toLowerCase(), campaignId, url);
   } catch {
     return res.status(400).send("Invalid or expired tracking link.");
   }

@@ -22,7 +22,9 @@ function setup(emails: string[], opts: Opts = {}) {
   const events: any[] = (opts.sentBefore ?? []).map((email) => ({ email, campaignId: 1, eventType: "sent" }));
   const sendTimes: number[] = [];
   const sentTo: string[] = [];
-  const sent: { subject: string; html: string; text: string }[] = [];
+  const sent: { subject: string; html: string; text: string; headers: { Name: string; Value: string }[] }[] = [];
+  const links: { id: number; campaignId: number; urlHash: string; url: string }[] = [];
+  let nextLinkId = 1;
 
   const match = (r: Rec, w: any) =>
     (w.campaignId === undefined || r.campaignId === w.campaignId) && (w.status ? (w.status.in ? w.status.in.includes(r.status) : r.status === w.status) : true) && (w.id?.in ? w.id.in.includes(r.id) : true);
@@ -57,8 +59,19 @@ function setup(emails: string[], opts: Opts = {}) {
         return { count: gone.length };
       },
       createMany: async ({ data }: any) => {
-        for (const d of data) if (!recs.some((r) => r.email === d.email)) recs.push({ id: nextId++, campaignId: d.campaignId, contactId: d.contactId, email: d.email, status: "queued", error: null });
+        for (const d of data) if (!recs.some((r) => r.email === d.email)) recs.push({ id: nextId++, campaignId: d.campaignId, contactId: d.contactId, email: d.email, status: d.status ?? "queued", error: d.error ?? null });
       },
+    },
+    campaignLink: {
+      createMany: async ({ data }: any) => {
+        for (const d of data) {
+          if (!links.some((l) => l.campaignId === d.campaignId && l.urlHash === d.urlHash)) {
+            links.push({ id: nextLinkId++, campaignId: d.campaignId, urlHash: d.urlHash, url: d.url });
+          }
+        }
+      },
+      findMany: async ({ where }: any) =>
+        links.filter((l) => l.campaignId === where.campaignId && (!where.urlHash?.in || where.urlHash.in.includes(l.urlHash))),
     },
     emailEvent: {
       createMany: async ({ data }: any) => events.push(...data),
@@ -77,7 +90,7 @@ function setup(emails: string[], opts: Opts = {}) {
       if (opts.failAll || opts.failEmails?.includes(to)) throw Object.assign(new Error("rejected"), { name: "MessageRejected" });
       sentTo.push(to);
       const simple = cmd.input.Content.Simple;
-      sent.push({ subject: simple.Subject.Data, html: simple.Body.Html.Data, text: simple.Body.Text?.Data ?? "" });
+      sent.push({ subject: simple.Subject.Data, html: simple.Body.Html.Data, text: simple.Body.Text?.Data ?? "", headers: simple.Headers ?? [] });
       return {};
     },
   };
@@ -91,6 +104,9 @@ mock.module("./ses.js", { exports: { sesClient: proxy((s) => s.sesClient), sesv2
 const { runCampaign, dispatchCampaign, isRunning, personalize, takeSendSlot } = await import("./campaign-sender.js");
 const { reputationProblem } = await import("./send-limits.js");
 const { listUsage } = await import("./list-usage.js");
+const { setMxResolverForTests } = await import("./email-hygiene.js");
+
+setMxResolverForTests(async (domain) => ({ ok: domain !== "dead.invalid", cacheable: true }));
 
 const idle = async () => { while (isRunning(1)) await new Promise((r) => setTimeout(r, 20)); };
 
@@ -409,4 +425,38 @@ test("a list is reported as in use by every unfinished campaign that audiences o
   });
   assert.deepEqual(await listUsage(5), ["A", "B", "C"]);
   assert.deepEqual(await listUsage(99), []);
+});
+
+test("sends Feedback-ID, Precedence: bulk, Auto-Submitted headers and compact /api/track/c short links", async () => {
+  const s = setup(["a@x.com"]);
+  s.campaign.templateHtml = '<body>Static newsletter <a href="https://career141.com/jobs/1">Apply</a></body>';
+  cur = s;
+  await runCampaign(1);
+  assert.equal(s.sent.length, 1);
+  const hdrs = Object.fromEntries(s.sent[0].headers.map((h) => [h.Name, h.Value]));
+  assert.equal(hdrs["Feedback-ID"], "1:campaign:career141:ses");
+  assert.equal(hdrs["Precedence"], "bulk");
+  assert.equal(hdrs["Auto-Submitted"], "auto-generated");
+  assert.equal(hdrs["List-Unsubscribe-Post"], "List-Unsubscribe=One-Click");
+  assert.match(s.sent[0].html, /\/api\/track\/c\//);
+  assert.doesNotMatch(s.sent[0].html, /display\s*:\s*none/i);
+  assert.match(s.sent[0].text, /Static newsletter/);
+  assert.match(s.sent[0].text, /Unsubscribe: https?:\/\/\S+\/api\/unsubscribe\?token=/);
+});
+
+test("dispatch skips typo domains, system roles, and dead-MX domains before queueing for SES", async () => {
+  const s = setup([], { audience: ["good@x.com", "typo@gamil.com", "noreply@x.com", "old@dead.invalid"] });
+  s.campaign.status = "draft";
+  cur = s;
+  const r = await dispatchCampaign(1, "send");
+  assert.equal(r.ok, true);
+  assert.equal(r.ok && r.queued, 1);
+  await idle();
+  assert.deepEqual(s.sentTo, ["good@x.com"]);
+  const skipped = s.recs.filter((rec) => rec.status === "skipped").map((rec) => [rec.email, rec.error]).sort();
+  assert.deepEqual(skipped, [
+    ["noreply@x.com", "hygiene:system_role"],
+    ["old@dead.invalid", "hygiene:dead_domain_no_mx"],
+    ["typo@gamil.com", "hygiene:typo_domain"],
+  ]);
 });
