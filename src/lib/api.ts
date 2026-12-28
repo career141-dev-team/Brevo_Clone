@@ -191,6 +191,7 @@ export const api = {
     duplicate: (id: number) =>
       request<any>(`/campaigns/${id}/duplicate`, { method: "POST" }),
     progress: (id: number) => request<CampaignProgress>(`/campaigns/${id}/progress`),
+    liveMonitor: () => request<LiveCampaignMonitorData>("/campaigns/live-monitor"),
     estimate: (id: number) =>
       request<{ recipients: number; alreadySent: number; timing: SendTiming | null }>(`/campaigns/${id}/estimate`),
     pause: (id: number) => request<{ success: boolean; waiting: number }>(`/campaigns/${id}/pause`, { method: "POST" }),
@@ -426,6 +427,50 @@ export async function downloadExport(contactIds: number[], format: "csv" | "json
   a.download = `contacts.${format}`;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+export interface LiveCampaignItem {
+  id: number;
+  name: string;
+  subject: string;
+  status: string;
+  scheduledAt: string | null;
+  sentAt: string | null;
+  createdAt: string;
+  queued: number;
+  sent: number;
+  failed: number;
+  skipped: number;
+  total: number;
+  pct: number;
+  lastError: string | null;
+  pauseReason: string | null;
+  waiting: { reason: "daily_limit" | "aws_quota"; inSeconds: number } | null;
+  timing: SendTiming | null;
+}
+
+export interface LiveCampaignMonitorData {
+  updatedAt: string;
+  summary: {
+    activeSending: number;
+    paused: number;
+    scheduled: number;
+    finishedToday: number;
+    totalSentLive: number;
+    totalQueuedLive: number;
+    totalFailedLive: number;
+    reputationAlert: string | null;
+    dailyLimit: number;
+    dailyUsed: number;
+    dailyLeft: number | null;
+    monthlyLimit: number;
+    monthlyUsed: number;
+    monthlyLeft: number | null;
+    effectiveRoomToday: number | null;
+    ratePerSecond: number;
+    sweepEnabled: boolean;
+  };
+  campaigns: LiveCampaignItem[];
 }
 
 export type CampaignProgress = {

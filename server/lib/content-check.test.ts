@@ -38,6 +38,14 @@ test("spam signals are warnings, not blocks", () => {
   assert.equal(r.warnings.length, 4);
 });
 
+test("many long job links do not trigger false 102 KB warning under compact short-link tracking", () => {
+  const links = Array.from({ length: 95 }, (_, i) => `<a href="https://career141.com/premium-jobs/senior-executive-role-number-${i}">Job ${i}</a>`).join("");
+  const html = `<p>${words}</p>${links}${"x".repeat(72 * 1024)}`;
+  const r = checkEmailContent("Talent Pulse | Apparel – Local", html);
+  assert.deepEqual(r.problems, []);
+  assert.equal(r.warnings.filter((w) => /102 KB/i.test(w)).length, 0);
+});
+
 const ok = (html: string) => checkEmailContent("Meet our hiring team", `<p>${words}</p>${html}`);
 
 test("Cloudflare's temporary r2.dev address blocks the send, for links and images", () => {

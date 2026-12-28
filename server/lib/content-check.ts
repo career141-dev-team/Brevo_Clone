@@ -167,10 +167,17 @@ export function checkEmailContent(subject: string | null | undefined, html: stri
   const misleading = misleadingLinks(body);
   if (misleading.length > 0) problems.push(`A link shows one address but opens another, which looks like phishing: ${misleading.slice(0, 2).join("; ")}.`);
 
-  // Measured as sent: tracking turns every link into a ~300-character click URL and adds an open pixel.
-  // ponytail: estimated overhead per link, not the exact injected length.
-  const links = (body.match(/(?<![\w-])href=/gi) ?? []).length;
-  if (Buffer.byteLength(body, "utf8") + links * 300 + 400 > GMAIL_CLIP_BYTES) warnings.push("The email is over 102 KB. Gmail will cut it off and hide the rest, including the unsubscribe link.");
+  // Measured as sent with compact HMAC short links (/api/track/c/<id>.<ck>.<sig>, ~62 chars):
+  // URLs shorter than ~62 chars grow slightly; long job portal URLs actually stay flat or shrink slightly.
+  // Plus ~400 bytes for the 1x1 open-tracking pixel and extra header/tag markup.
+  const SHORT_LINK_BYTES = 62;
+  let linkDeltaBytes = 0;
+  for (const m of body.matchAll(/(?<![\w-])href\s*=\s*(?:"(https?:\/\/[^"]+)"|'(https?:\/\/[^']+)')/gi)) {
+    const rawUrl = m[1] ?? m[2] ?? "";
+    if (/\/api\/(track|unsubscribe|download)\b|\/uploads\/|fonts\.google|fonts\.gstatic/i.test(rawUrl)) continue;
+    linkDeltaBytes += Math.max(0, SHORT_LINK_BYTES - rawUrl.length);
+  }
+  if (Buffer.byteLength(body, "utf8") + linkDeltaBytes + 400 > GMAIL_CLIP_BYTES) warnings.push("The email is over 102 KB. Gmail will cut it off and hide the rest, including the unsubscribe link.");
   if (/<img\b/i.test(body) && text.length < MIN_TEXT_CHARS) warnings.push("The email is mostly pictures with very little text. Spam filters distrust that; add a few sentences.");
   if (insecure) warnings.push("Some links start with http:// instead of https://.");
   const letters = subj.replace(/[^A-Za-z]/g, "");

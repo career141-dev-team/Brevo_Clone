@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge.tsx";
 import { Skeleton } from "@/components/ui/skeleton.tsx";
 import { BarChart3, Users, MailOpen, MousePointerClick, UserMinus } from "lucide-react";
 import { cn } from "@/lib/utils.ts";
+import LiveCampaignMonitor from "@/components/LiveCampaignMonitor.tsx";
 
 const STATUS_STYLES: Record<string, string> = {
   sent: "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400",
@@ -18,7 +19,7 @@ export default function AnalyticsPage() {
   const { data: campaigns, isLoading } = useQuery({
     queryKey: ["analytics", "campaigns"],
     queryFn: () => api.analytics.campaigns(),
-    refetchInterval: 30_000,
+    refetchInterval: (q) => (q.state.data?.some((c: any) => c.status === "sending") ? 5_000 : 30_000),
     refetchIntervalInBackground: false,
   });
 
@@ -30,6 +31,9 @@ export default function AnalyticsPage() {
           Track the performance of your sent email campaigns.
         </p>
       </div>
+
+      {/* Live status for all currently sending / paused / scheduled / recent campaigns */}
+      <LiveCampaignMonitor />
 
       <div className="space-y-4">
         {isLoading ? (

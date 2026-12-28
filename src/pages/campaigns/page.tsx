@@ -88,6 +88,7 @@ import { toast } from "sonner";
 import TemplatePickerModal from "@/components/TemplatePickerModal.tsx";
 import SimpleEditor from "@/components/SimpleEditor.tsx";
 import MultiTemplateTestModal from "@/components/MultiTemplateTestModal.tsx";
+import LiveCampaignMonitor from "@/components/LiveCampaignMonitor.tsx";
 import { PauseDialog, timingSentence, useResume, when } from "./_components/send-controls.tsx";
 import { safePreviewHtml } from "@/lib/email-preview.ts";
 import {
@@ -950,6 +951,9 @@ export default function CampaignsPage() {
           <p className="text-2xl font-bold mt-1 text-gray-500">{campaignsStats?.draft ?? 0}</p>
         </Card>
       </div>
+
+      {/* Live multi-campaign monitor (sending / paused / scheduled / finished today) */}
+      <LiveCampaignMonitor />
 
       {/* Campaigns list */}
       <Card className="border border-border/50 overflow-hidden shadow-sm">

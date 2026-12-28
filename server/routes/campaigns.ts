@@ -7,7 +7,7 @@ import { dispatchCampaign, formatEmailWithDisplayName, normalizeEmailHtml, perso
 import { getCached, setCache, invalidateAnalyticsCache } from "../lib/analytics-cache.js";
 import { hostEmbeddedImages } from "../lib/embedded-images.js";
 import { checkEmailContent, plainTextOf } from "../lib/content-check.js";
-import { reputationAlarm } from "../lib/send-limits.js";
+import { DAILY_SEND_LIMIT, MONTHLY_SEND_LIMIT, remainingSends, reputationAlarm, sendUsage } from "../lib/send-limits.js";
 import { combineTemplatesHtml, parseTemplateIds, parseTestRecipients } from "../lib/template-bundle.js";
 
 export const campaignsRouter = Router();
@@ -48,6 +48,141 @@ router.get("/api/campaigns", async (req, res) => {
     res.json(campaigns);
   } catch (err) {
     res.status(500).json({ error: "Failed to fetch campaigns" });
+  }
+});
+
+// GET /api/campaigns/live-monitor — real-time overview of all active, paused, scheduled, and recent campaigns.
+// Built for running 6+ sector campaigns at once so nobody has to wait blindly or dig through logs.
+router.get("/api/campaigns/live-monitor", async (_req, res) => {
+  try {
+    const since = new Date(Date.now() - 24 * 3600_000);
+    const [campaigns, plan, usage, alarm] = await Promise.all([
+      prisma.campaign.findMany({
+        where: {
+          OR: [
+            { status: { in: ["sending", "paused", "scheduled"] } },
+            { status: "sent", sentAt: { gte: since } },
+          ],
+        },
+        orderBy: [{ createdAt: "desc" }],
+        select: {
+          id: true,
+          name: true,
+          subject: true,
+          status: true,
+          totalRecipients: true,
+          scheduledAt: true,
+          sentAt: true,
+          createdAt: true,
+        },
+      }),
+      sendPlan(),
+      sendUsage(),
+      reputationAlarm(),
+    ]);
+
+    const ids = campaigns.map((c: any) => c.id);
+    const countMap = new Map<number, { queued: number; sent: number; failed: number; skipped: number }>();
+    const errMap = new Map<number, string>();
+    const stopMap = new Map<number, string>();
+
+    if (ids.length > 0) {
+      const [groups, failedRows, stopRows] = await Promise.all([
+        prisma.campaignRecipient.groupBy({
+          by: ["campaignId", "status"],
+          where: { campaignId: { in: ids } },
+          _count: { _all: true },
+        }),
+        prisma.campaignRecipient.findMany({
+          where: { campaignId: { in: ids }, status: "failed", error: { not: null } },
+          select: { campaignId: true, error: true },
+          distinct: ["campaignId"],
+        }),
+        prisma.campaignRecipient.findMany({
+          where: { campaignId: { in: ids }, status: "queued", error: { not: null } },
+          select: { campaignId: true, error: true },
+          distinct: ["campaignId"],
+        }),
+      ]);
+      for (const g of groups as any[]) {
+        const entry = countMap.get(g.campaignId) ?? { queued: 0, sent: 0, failed: 0, skipped: 0 };
+        if (g.status in entry) (entry as any)[g.status] = g._count._all;
+        countMap.set(g.campaignId, entry);
+      }
+      for (const f of failedRows as any[]) if (f.error) errMap.set(f.campaignId, f.error);
+      for (const s of stopRows as any[]) if (s.error) stopMap.set(s.campaignId, s.error);
+    }
+
+    const activeSending = campaigns.filter((c: any) => c.status === "sending").length;
+    const items = await Promise.all(
+      campaigns.map(async (c: any) => {
+        const counts = countMap.get(c.id) ?? { queued: 0, sent: 0, failed: 0, skipped: 0 };
+        const trackedTotal = counts.queued + counts.sent + counts.failed + counts.skipped;
+        const total = trackedTotal > 0 ? trackedTotal : c.totalRecipients || 0;
+        const pct = total > 0 ? Math.min(100, Math.floor((counts.sent / total) * 100)) : 0;
+        const timing = c.status === "sending" && counts.queued > 0 ? await sendTiming(counts.queued, c.id) : null;
+        const wait = c.status === "sending" ? currentWait(c.id) : null;
+        let pauseReason: string | null = null;
+        if (c.status === "paused") {
+          const stopErr = stopMap.get(c.id);
+          if (stopErr) pauseReason = `AWS stopped the send: ${stopErr}`;
+          else if (counts.queued + counts.sent === 0 && c.scheduledAt) pauseReason = "Scheduled send didn't start.";
+          else pauseReason = alarm ?? (plan.monthlyLeft === 0 ? "Monthly send limit reached." : "Paused — press Resume to continue.");
+        }
+        return {
+          id: c.id,
+          name: c.name,
+          subject: c.subject,
+          status: c.status,
+          scheduledAt: c.scheduledAt,
+          sentAt: c.sentAt,
+          createdAt: c.createdAt,
+          ...counts,
+          total,
+          pct,
+          lastError: errMap.get(c.id) ?? null,
+          pauseReason,
+          waiting: wait ? { reason: wait.reason, inSeconds: Math.max(0, Math.ceil((wait.until.getTime() - Date.now()) / 1000)) } : null,
+          timing,
+        };
+      }),
+    );
+
+    // Order: sending -> paused -> scheduled -> sent
+    const rank: Record<string, number> = { sending: 0, paused: 1, scheduled: 2, sent: 3 };
+    items.sort((a, b) => (rank[a.status] ?? 9) - (rank[b.status] ?? 9));
+
+    const own = remainingSends(usage);
+    const totalSentLive = items.reduce((s, x) => s + x.sent, 0);
+    const totalQueuedLive = items.reduce((s, x) => s + x.queued, 0);
+    const totalFailedLive = items.reduce((s, x) => s + x.failed, 0);
+
+    res.json({
+      updatedAt: new Date().toISOString(),
+      summary: {
+        activeSending,
+        paused: items.filter((x) => x.status === "paused").length,
+        scheduled: items.filter((x) => x.status === "scheduled").length,
+        finishedToday: items.filter((x) => x.status === "sent").length,
+        totalSentLive,
+        totalQueuedLive,
+        totalFailedLive,
+        reputationAlert: alarm,
+        dailyLimit: DAILY_SEND_LIMIT,
+        dailyUsed: usage.lastDay,
+        dailyLeft: own.daily,
+        monthlyLimit: MONTHLY_SEND_LIMIT,
+        monthlyUsed: usage.thisMonth,
+        monthlyLeft: own.monthly,
+        effectiveRoomToday: plan.room,
+        ratePerSecond: plan.rate,
+        sweepEnabled: process.env.ENABLE_SENDER_SWEEP === "on",
+      },
+      campaigns: items,
+    });
+  } catch (err) {
+    console.error("Live monitor error:", err);
+    res.status(500).json({ error: "Failed to load live campaign monitor" });
   }
 });
 
@@ -738,8 +873,14 @@ router.post("/api/templates/check-batch", async (req, res) => {
         const check = checkEmailContent(t.subject || "", html);
         const rawBytes = Buffer.byteLength(html, "utf8");
         const linkCount = (html.match(/(?<![\w-])href=/gi) ?? []).length;
-        // Short HMAC links add ~65 bytes each (legacy JWT links were ~300 bytes each).
-        const trackedBytes = rawBytes + linkCount * 65 + 400;
+        // Match real compact HMAC short-link size (~62 chars total): long URLs don't inflate size.
+        let linkDelta = 0;
+        for (const m of html.matchAll(/(?<![\w-])href\s*=\s*(?:"(https?:\/\/[^"]+)"|'(https?:\/\/[^']+)')/gi)) {
+          const u = m[1] ?? m[2] ?? "";
+          if (/\/api\/(track|unsubscribe|download)\b|\/uploads\/|fonts\.google|fonts\.gstatic/i.test(u)) continue;
+          linkDelta += Math.max(0, 62 - u.length);
+        }
+        const trackedBytes = rawBytes + linkDelta + 400;
         const status: "ok" | "warning" | "blocked" =
           check.problems.length > 0 ? "blocked" : check.warnings.length > 0 ? "warning" : "ok";
         return {
