@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
-import { FileText, Plus, MoreHorizontal, Loader2, Eye, Edit, Trash2, Code } from "lucide-react";
+import { FileText, Plus, MoreHorizontal, Loader2, Eye, Edit, Trash2, Code, FlaskConical } from "lucide-react";
 import { Button } from "@/components/ui/button.tsx";
 import { Card } from "@/components/ui/card.tsx";
 import { Input } from "@/components/ui/input.tsx";
@@ -32,6 +32,7 @@ import { toast } from "sonner";
 import TemplatePickerModal from "@/components/TemplatePickerModal.tsx";
 import SimpleEditor from "@/components/SimpleEditor.tsx";
 import { safePreviewHtml } from "@/lib/email-preview.ts";
+import MultiTemplateTestModal from "@/components/MultiTemplateTestModal.tsx";
 
 export default function TemplatesPage() {
   const queryClient = useQueryClient();
@@ -58,6 +59,10 @@ export default function TemplatesPage() {
   // Delete Confirm State
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
+
+  // Multi-Template Test / Check Modal State
+  const [multiTestOpen, setMultiTestOpen] = useState(false);
+  const [multiTestInitialIds, setMultiTestInitialIds] = useState<number[] | undefined>(undefined);
   // Dynamic Live Preview scaling
   const [containerWidth, setContainerWidth] = useState(500);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -237,7 +242,19 @@ export default function TemplatesPage() {
             Build, edit, and manage reusable email layouts for your campaigns.
           </p>
         </div>
-        <div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            onClick={() => {
+              setMultiTestInitialIds(undefined);
+              setMultiTestOpen(true);
+            }}
+            disabled={!templates || templates.length === 0}
+            className="flex items-center gap-2"
+          >
+            <FlaskConical className="size-4 text-amber-600" />
+            Test / Check Templates
+          </Button>
           <Button onClick={handleOpenCreate} className="flex items-center gap-2">
             <Plus className="size-4" />
             New template
@@ -313,6 +330,15 @@ export default function TemplatesPage() {
                       <DropdownMenuContent align="end" className="min-w-[140px]">
                         <DropdownMenuItem onClick={() => handleOpenPreview(template)} className="flex items-center gap-2 text-xs">
                           <Eye className="size-3.5" /> Preview Layout
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => {
+                            setMultiTestInitialIds([template.id]);
+                            setMultiTestOpen(true);
+                          }}
+                          className="flex items-center gap-2 text-xs"
+                        >
+                          <FlaskConical className="size-3.5 text-amber-600" /> Test Template
                         </DropdownMenuItem>
                         <DropdownMenuItem onClick={() => handleOpenEdit(template)} className="flex items-center gap-2 text-xs">
                           <Edit className="size-3.5" /> Edit Template
@@ -605,6 +631,14 @@ export default function TemplatesPage() {
         open={pickerOpen}
         onOpenChange={setPickerOpen}
         onSelectOption={handleSelectOption}
+      />
+
+      <MultiTemplateTestModal
+        open={multiTestOpen}
+        onOpenChange={setMultiTestOpen}
+        templates={templates || []}
+        initialSelectedIds={multiTestInitialIds}
+        actionMode="test"
       />
 
       {editorMode === "simple" && (

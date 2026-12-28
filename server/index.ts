@@ -61,7 +61,7 @@ const sensitiveLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
 });
-app.use(/^\/api\/(upload|download|campaigns\/\d+\/(send|resume|send-test|schedule))/, sensitiveLimiter);
+app.use(/^\/api\/(upload|download|templates\/send-test-batch|campaigns\/\d+\/(send|resume|send-test|schedule))/, sensitiveLimiter);
 
 // Public on purpose: recipients open attachment links from emails. Mounted after the limiters so they apply.
 app.use(downloadRouter);

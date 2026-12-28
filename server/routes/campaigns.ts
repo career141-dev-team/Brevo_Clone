@@ -6,8 +6,9 @@ import { injectTracking, makeUnsubscribeUrl } from "../lib/tracking.js";
 import { dispatchCampaign, formatEmailWithDisplayName, normalizeEmailHtml, personalize, currentWait, sendEstimate, sendPlan, sendTiming } from "../lib/campaign-sender.js";
 import { getCached, setCache, invalidateAnalyticsCache } from "../lib/analytics-cache.js";
 import { hostEmbeddedImages } from "../lib/embedded-images.js";
-import { checkEmailContent } from "../lib/content-check.js";
+import { checkEmailContent, plainTextOf } from "../lib/content-check.js";
 import { reputationAlarm } from "../lib/send-limits.js";
+import { combineTemplatesHtml, parseTemplateIds, parseTestRecipients } from "../lib/template-bundle.js";
 
 export const campaignsRouter = Router();
 const router = campaignsRouter;
@@ -712,5 +713,274 @@ router.post("/api/campaigns/:id/send-test", async (req, res) => {
       error: "Failed to send test email",
       details: err.message || "An unexpected error occurred while sending test email via SES.",
     });
+  }
+});
+
+// ── Multi-Template Batch Check, Combine & Test Send ─────────────────
+
+// POST /api/templates/check-batch — read-only pre-flight QA check on 1..25 templates (sends zero emails).
+router.post("/api/templates/check-batch", async (req, res) => {
+  try {
+    const ids = parseTemplateIds(req.body?.templateIds);
+    if (ids.length === 0) return res.status(400).json({ error: "Select at least one template to check." });
+
+    const rows = await prisma.template.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, name: true, subject: true, previewText: true, contentHtml: true },
+    });
+    const byId = new Map<number, any>(rows.map((r: any) => [r.id, r]));
+
+    const results = ids
+      .map((id) => byId.get(id))
+      .filter((t): t is any => Boolean(t))
+      .map((t: any) => {
+        const html = normalizeEmailHtml(t.contentHtml || "");
+        const check = checkEmailContent(t.subject || "", html);
+        const rawBytes = Buffer.byteLength(html, "utf8");
+        const linkCount = (html.match(/(?<![\w-])href=/gi) ?? []).length;
+        // Short HMAC links add ~65 bytes each (legacy JWT links were ~300 bytes each).
+        const trackedBytes = rawBytes + linkCount * 65 + 400;
+        const status: "ok" | "warning" | "blocked" =
+          check.problems.length > 0 ? "blocked" : check.warnings.length > 0 ? "warning" : "ok";
+        return {
+          id: t.id,
+          name: t.name,
+          subject: t.subject || "",
+          sizeKb: Number((rawBytes / 1024).toFixed(1)),
+          trackedSizeKb: Number((trackedBytes / 1024).toFixed(1)),
+          linkCount,
+          hasUnsubscribe: /\{\{\s*unsubscribe_url\s*\}\}/i.test(html),
+          status,
+          problems: check.problems,
+          warnings: check.warnings,
+        };
+      });
+
+    const summary = {
+      total: results.length,
+      ok: results.filter((r) => r.status === "ok").length,
+      warning: results.filter((r) => r.status === "warning").length,
+      blocked: results.filter((r) => r.status === "blocked").length,
+    };
+    res.json({ results, summary });
+  } catch (err) {
+    console.error("Batch check templates error:", err);
+    res.status(500).json({ error: "Failed to check templates." });
+  }
+});
+
+// POST /api/templates/combine — combines 2..25 saved templates into one campaign HTML email (no email sent).
+router.post("/api/templates/combine", async (req, res) => {
+  try {
+    const ids = parseTemplateIds(req.body?.templateIds);
+    if (ids.length < 2) return res.status(400).json({ error: "Select at least 2 templates to combine." });
+
+    const rows = await prisma.template.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, name: true, subject: true, contentHtml: true },
+    });
+    const byId = new Map<number, any>(rows.map((r: any) => [r.id, r]));
+    const ordered: any[] = ids
+      .map((id) => byId.get(id))
+      .filter((t): t is any => Boolean(t));
+    if (ordered.length < 2) return res.status(404).json({ error: "Could not find at least 2 selected templates." });
+
+    const combinedHtml = combineTemplatesHtml(
+      ordered.map((t: any) => ({ id: t.id, name: t.name, subject: t.subject, html: normalizeEmailHtml(t.contentHtml || "") })),
+      { mode: "campaign" },
+    );
+    const check = checkEmailContent(ordered[0].subject || ordered[0].name, combinedHtml);
+    res.json({
+      html: combinedHtml,
+      totalSizeKb: Number((Buffer.byteLength(combinedHtml, "utf8") / 1024).toFixed(1)),
+      problems: check.problems,
+      warnings: check.warnings,
+      templates: ordered.map((t) => ({ id: t.id, name: t.name, subject: t.subject || "" })),
+    });
+  } catch (err) {
+    console.error("Combine templates error:", err);
+    res.status(500).json({ error: "Failed to combine templates." });
+  }
+});
+
+// POST /api/templates/send-test-batch — sends 1..25 templates to 1..5 test addresses (separate or combined in 1 email).
+// Always tagged test=1 so analytics never counts test sends against any campaign.
+router.post("/api/templates/send-test-batch", async (req, res) => {
+  try {
+    const ids = parseTemplateIds(req.body?.templateIds);
+    if (ids.length === 0) return res.status(400).json({ error: "Select at least one template to test." });
+
+    const mode: "separate" | "combined" = req.body?.mode === "combined" ? "combined" : "separate";
+    const { emails: recipients, invalid } = parseTestRecipients(req.body?.testEmail);
+    if (invalid.length > 0 && recipients.length === 0) {
+      return res.status(400).json({ error: `Invalid test email address: ${invalid[0]}` });
+    }
+    if (recipients.length === 0) {
+      return res.status(400).json({ error: "Please provide at least one valid test email address." });
+    }
+
+    let fromEmail = typeof req.body?.fromEmail === "string" ? req.body.fromEmail.trim() : "";
+    let fromName = typeof req.body?.fromName === "string" ? req.body.fromName.trim() : "";
+    if (!fromEmail || !fromEmail.includes("@")) {
+      const dbSender =
+        (await prisma.sender.findFirst({ where: { email: { contains: "talentpulse" } } })) ??
+        (await prisma.sender.findFirst());
+      if (dbSender?.email?.includes("@")) {
+        fromEmail = dbSender.email.trim();
+        if (!fromName) fromName = dbSender.name?.trim() || "Career141";
+      }
+    }
+    if (!fromEmail || !fromEmail.includes("@")) fromEmail = process.env.SES_FROM_EMAIL ?? "";
+    if (!fromEmail) return res.status(400).json({ error: "No verified sender address configured." });
+    if (!fromName) fromName = process.env.SES_FROM_NAME ?? "Career141";
+
+    const replyToAddresses = String(req.body?.replyToEmail ?? "")
+      .split(",")
+      .map((e) => e.trim().toLowerCase())
+      .filter((e) => e.includes("@"));
+    const fromHeader = formatEmailWithDisplayName(fromName, fromEmail);
+
+    const rows = await prisma.template.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, name: true, subject: true, contentHtml: true },
+    });
+    const byId = new Map<number, any>(rows.map((r: any) => [r.id, r]));
+    const ordered: any[] = ids
+      .map((id) => byId.get(id))
+      .filter((t): t is any => Boolean(t));
+    if (ordered.length === 0) return res.status(404).json({ error: "No matching templates found." });
+
+    const sendOne = async (toEmail: string, subj: string, htmlRaw: string) => {
+      const unsubUrl = makeUnsubscribeUrl(toEmail, null);
+      const personalHtml = personalize(
+        htmlRaw,
+        { email: toEmail, firstName: "Tester", fullName: "Test Recipient", company: "Career141", designation: "QA Tester" },
+        unsubUrl,
+      );
+      const trackedHtml = injectTracking(personalHtml, toEmail, null);
+      const textBody = plainTextOf(personalHtml, unsubUrl);
+      await sesv2Client.send(
+        new SendEmailV2Command({
+          FromEmailAddress: fromHeader,
+          Destination: { ToAddresses: [toEmail] },
+          ReplyToAddresses: replyToAddresses.length > 0 ? replyToAddresses : undefined,
+          ConfigurationSetName: "career141-tracking",
+          Content: {
+            Simple: {
+              Subject: { Data: subj, Charset: "UTF-8" },
+              Body: { Html: { Data: trackedHtml, Charset: "UTF-8" }, Text: { Data: textBody, Charset: "UTF-8" } },
+              Headers: [
+                { Name: "List-Unsubscribe", Value: `<${unsubUrl}>` },
+                { Name: "List-Unsubscribe-Post", Value: "List-Unsubscribe=One-Click" },
+                { Name: "Precedence", Value: "bulk" },
+                { Name: "Auto-Submitted", Value: "auto-generated" },
+              ],
+            },
+          },
+          EmailTags: [{ Name: "test", Value: "1" }],
+        }),
+      );
+    };
+
+    const ensureUnsub = (html: string) => {
+      if (/\{\{\s*unsubscribe_url\s*\}\}/i.test(html)) return html;
+      const fallback = `<div style="margin-top:24px;border-top:1px solid #eee;padding-top:16px;text-align:center;font-family:sans-serif;font-size:12px;color:#666;"><p>Test email. <a href="{{unsubscribe_url}}">Unsubscribe link test</a></p></div>`;
+      return /<\/body>/i.test(html) ? html.replace(/<\/body>/i, `${fallback}</body>`) : html + fallback;
+    };
+
+    if (mode === "combined") {
+      const checked: {
+        id: number;
+        name: string;
+        subject: string;
+        html: string;
+        sizeKb: number;
+        status: "ok" | "warning" | "blocked";
+        problems: string[];
+        warnings: string[];
+      }[] = [];
+      for (const t of ordered) {
+        const html = normalizeEmailHtml(await hostEmbeddedImages(t.contentHtml || ""));
+        const check = checkEmailContent(t.subject || t.name, html);
+        checked.push({
+          id: t.id,
+          name: t.name,
+          subject: t.subject || t.name,
+          html,
+          sizeKb: Number((Buffer.byteLength(html, "utf8") / 1024).toFixed(1)),
+          status: (check.problems.length > 0 ? "blocked" : check.warnings.length > 0 ? "warning" : "ok") as "ok" | "warning" | "blocked",
+          problems: check.problems,
+          warnings: check.warnings,
+        });
+      }
+      const blocked = checked.filter((t) => t.status === "blocked");
+      const combinedHtml = ensureUnsub(combineTemplatesHtml(checked, { mode: "test" }));
+      const combinedSizeKb = Number((Buffer.byteLength(combinedHtml, "utf8") / 1024).toFixed(1));
+      const subject = `[TEST BUNDLE] ${checked.length} Templates Attached`;
+
+      const warnings: string[] = [];
+      if (combinedSizeKb > 102) {
+        warnings.push(`Combined preview is ${combinedSizeKb} KB (over Gmail's 102 KB clip limit). Use "Separate emails" mode to inspect each template unclipped.`);
+      }
+      if (blocked.length > 0) {
+        warnings.push(`${blocked.length} template(s) have blocking QA issues marked in the email summary.`);
+      }
+      for (const toEmail of recipients) {
+        await sendOne(toEmail, subject, combinedHtml);
+      }
+      return res.json({
+        success: true,
+        mode: "combined",
+        recipients,
+        emailsSent: recipients.length,
+        combinedSizeKb,
+        warnings,
+        results: checked.map((t) => ({
+          id: t.id,
+          name: t.name,
+          status: t.status === "blocked" ? "blocked" : "sent",
+          problems: t.problems,
+          warnings: t.warnings,
+        })),
+      });
+    }
+
+    // mode === "separate": send 1 email per template, paced gently (~4/sec) so even 12+ templates never throttle SES.
+    const results: { id: number; name: string; status: "sent" | "blocked" | "failed"; problems?: string[]; warnings?: string[]; error?: string }[] = [];
+    let emailsSent = 0;
+
+    for (let i = 0; i < ordered.length; i++) {
+      const t = ordered[i];
+      try {
+        const html = ensureUnsub(normalizeEmailHtml(await hostEmbeddedImages(t.contentHtml || "")));
+        const subjBase = (t.subject || t.name || "Untitled Template").trim();
+        const check = checkEmailContent(subjBase, html);
+        if (check.problems.length > 0) {
+          results.push({ id: t.id, name: t.name, status: "blocked", problems: check.problems, warnings: check.warnings });
+          continue;
+        }
+        const testSubj = `[TEST ${i + 1}/${ordered.length}] ${subjBase}`;
+        for (const toEmail of recipients) {
+          await sendOne(toEmail, testSubj, html);
+          emailsSent++;
+          await new Promise((r) => setTimeout(r, 250));
+        }
+        results.push({ id: t.id, name: t.name, status: "sent", warnings: check.warnings });
+      } catch (err: any) {
+        results.push({ id: t.id, name: t.name, status: "failed", error: String(err?.message ?? err).slice(0, 300) });
+      }
+    }
+
+    res.json({
+      success: true,
+      mode: "separate",
+      recipients,
+      emailsSent,
+      results,
+      warnings: invalid.length > 0 ? [`Skipped invalid address(es): ${invalid.join(", ")}`] : [],
+    });
+  } catch (err: any) {
+    console.error("Send test batch error:", err);
+    res.status(500).json({ error: "Failed to send test templates.", details: String(err?.message ?? err) });
   }
 });

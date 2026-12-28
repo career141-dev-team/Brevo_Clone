@@ -85,6 +85,7 @@ import {
 import { toast } from "sonner";
 import TemplatePickerModal from "@/components/TemplatePickerModal.tsx";
 import SimpleEditor from "@/components/SimpleEditor.tsx";
+import MultiTemplateTestModal from "@/components/MultiTemplateTestModal.tsx";
 import { PauseDialog, timingSentence, useResume, when } from "./_components/send-controls.tsx";
 import { safePreviewHtml } from "@/lib/email-preview.ts";
 import {
@@ -192,6 +193,8 @@ export default function CampaignsPage() {
   // Template Picker / Editor State
   const [pickerOpen, setPickerOpen] = useState(false);
   const [editorMode, setEditorMode] = useState<"none" | "simple">("none");
+  const [multiModalOpen, setMultiModalOpen] = useState(false);
+  const [multiModalMode, setMultiModalMode] = useState<"test" | "combine">("test");
 
   // Report Modal State
 
@@ -1815,7 +1818,7 @@ export default function CampaignsPage() {
                     <h3 className="text-lg font-semibold">Design</h3>
                     <p className="text-xs text-muted-foreground">Create and customize your email content.</p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {selectedTemplateHtml && (
                       <Button
                         size="sm"
@@ -1826,6 +1829,17 @@ export default function CampaignsPage() {
                         Edit Design
                       </Button>
                     )}
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setMultiModalMode("combine");
+                        setMultiModalOpen(true);
+                      }}
+                    >
+                      <Layers className="size-4 mr-1.5" />
+                      Combine Templates
+                    </Button>
                     <Button
                       variant="outline"
                       size="sm"
@@ -2012,6 +2026,25 @@ export default function CampaignsPage() {
                       </span>
                     </div>
                   )}
+
+                  <div className="pt-1 flex flex-wrap items-center justify-between gap-2 border-t border-amber-200/70 dark:border-amber-800/40">
+                    <span className="text-[11px] text-amber-800 dark:text-amber-300">
+                      Need to check 2, 3, or all 12 templates at once (separate emails or combined in 1)?
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 text-xs border-amber-300 bg-white dark:bg-slate-900 hover:bg-amber-100/70 text-amber-900 dark:text-amber-200"
+                      onClick={() => {
+                        setMultiModalMode("test");
+                        setMultiModalOpen(true);
+                      }}
+                    >
+                      <FlaskConical className="size-3.5 mr-1.5" />
+                      Test Multiple Templates
+                    </Button>
+                  </div>
                 </div>
 
                 <div className="space-y-3 bg-muted/10 border border-border/80 rounded-xl p-4">
@@ -2365,6 +2398,26 @@ export default function CampaignsPage() {
         onSelectOption={handleSelectOption}
         savedTemplates={templates || []}
         onSelectSaved={handleSelectTemplate}
+      />
+
+      <MultiTemplateTestModal
+        open={multiModalOpen}
+        onOpenChange={setMultiModalOpen}
+        templates={templates || []}
+        actionMode={multiModalMode}
+        initialTestEmail={testEmail}
+        initialFromEmail={fromEmail}
+        initialReplyToEmail={replyToEmails.join(",")}
+        onCombineApply={(combined) => {
+          setSelectedTemplateId(null);
+          setSelectedTemplateHtml(combined.html);
+          if (campaignId) {
+            updateCampaignMutation.mutate({
+              id: campaignId,
+              data: { templateHtml: combined.html },
+            });
+          }
+        }}
       />
 
       {editorMode === "simple" && (

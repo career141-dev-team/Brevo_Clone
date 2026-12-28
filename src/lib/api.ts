@@ -223,6 +223,54 @@ export const api = {
     update: (id: number, data: { name?: string; subject?: string; contentHtml?: string; previewText?: string }) =>
       request<any>(`/templates/${id}`, { method: "PUT", body: JSON.stringify(data) }),
     delete: (id: number) => request<any>(`/templates/${id}`, { method: "DELETE" }),
+    checkBatch: (templateIds: number[]) =>
+      request<{
+        results: {
+          id: number;
+          name: string;
+          subject: string;
+          sizeKb: number;
+          trackedSizeKb: number;
+          linkCount: number;
+          hasUnsubscribe: boolean;
+          status: "ok" | "warning" | "blocked";
+          problems: string[];
+          warnings: string[];
+        }[];
+        summary: { total: number; ok: number; warning: number; blocked: number };
+      }>("/templates/check-batch", { method: "POST", body: JSON.stringify({ templateIds }) }),
+    combine: (templateIds: number[]) =>
+      request<{
+        html: string;
+        totalSizeKb: number;
+        problems: string[];
+        warnings: string[];
+        templates: { id: number; name: string; subject: string }[];
+      }>("/templates/combine", { method: "POST", body: JSON.stringify({ templateIds }) }),
+    sendTestBatch: (data: {
+      templateIds: number[];
+      testEmail: string;
+      mode: "separate" | "combined";
+      fromName?: string;
+      fromEmail?: string;
+      replyToEmail?: string;
+    }) =>
+      request<{
+        success: boolean;
+        mode: "separate" | "combined";
+        recipients: string[];
+        emailsSent: number;
+        combinedSizeKb?: number;
+        warnings?: string[];
+        results: {
+          id: number;
+          name: string;
+          status: "sent" | "blocked" | "failed";
+          problems?: string[];
+          warnings?: string[];
+          error?: string;
+        }[];
+      }>("/templates/send-test-batch", { method: "POST", body: JSON.stringify(data), timeoutMs: 120_000 }),
   },
   brevo: {
     import: (apiKey: string) =>
