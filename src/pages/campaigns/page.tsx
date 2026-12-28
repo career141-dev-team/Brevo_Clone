@@ -32,6 +32,8 @@ import {
   Clock,
   PauseCircle,
   PlayCircle,
+  Folder,
+  FolderOpen,
 } from "lucide-react";
 import { Button } from "@/components/ui/button.tsx";
 import { Card } from "@/components/ui/card.tsx";
@@ -149,7 +151,7 @@ export default function CampaignsPage() {
   const [newSenderEmail, setNewSenderEmail] = useState("");
 
   // Step 2: Audience / Recipients
-  const [recipientTab, setRecipientTab] = useState<"lists" | "segments" | "individual">("lists");
+  const [recipientTab, setRecipientTab] = useState<"lists" | "folders" | "segments" | "individual">("lists");
   const [selectedListIds, setSelectedListIds] = useState<number[]>([]);
   const [excludedListIds, setExcludedListIds] = useState<number[]>([]);
   const [individualEmails, setIndividualEmails] = useState<string[]>([]);
@@ -157,6 +159,7 @@ export default function CampaignsPage() {
   const [skipUnengaged, setSkipUnengaged] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [listPopoverOpen, setListPopoverOpen] = useState(false);
+  const [folderPopoverOpen, setFolderPopoverOpen] = useState(false);
   const [excludeListPopoverOpen, setExcludeListPopoverOpen] = useState(false);
   const [replyListPopoverOpen, setReplyListPopoverOpen] = useState(false);
   const audienceId = selectedListIds[0] ? String(selectedListIds[0]) : "";
@@ -256,6 +259,42 @@ export default function CampaignsPage() {
   const sendCount = estimate?.recipients ?? 0;
 
   const lists = listsData?.data ?? [];
+
+  // Group lists by folder so attaching a folder selects EVERY list inside it (zero missed contacts).
+  const foldersWithLists = (() => {
+    const map = new Map<number, { id: number; name: string; lists: any[]; totalMembershipCount: number }>();
+    for (const l of lists) {
+      const fId = Number(l.folderId);
+      if (!Number.isFinite(fId) || fId <= 0) continue;
+      let entry = map.get(fId);
+      if (!entry) {
+        entry = { id: fId, name: l.folderName && l.folderName !== "—" ? l.folderName : `Folder #${fId}`, lists: [], totalMembershipCount: 0 };
+        map.set(fId, entry);
+      }
+      entry.lists.push(l);
+      entry.totalMembershipCount += Number(l.contactCount ?? 0);
+    }
+    return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
+  })();
+
+  const toggleFolderSelection = (folder: { id: number; name: string; lists: any[] }) => {
+    const folderListIds = folder.lists.map((l: any) => l.id);
+    const allSelected = folderListIds.length > 0 && folderListIds.every((id: number) => selectedListIds.includes(id));
+    if (allSelected) {
+      setSelectedListIds(selectedListIds.filter((id) => !folderListIds.includes(id)));
+    } else {
+      setSelectedListIds([...new Set([...selectedListIds, ...folderListIds])]);
+    }
+  };
+
+  const fullySelectedFolders = foldersWithLists.filter(
+    (f) => f.lists.length > 0 && f.lists.every((l: any) => selectedListIds.includes(l.id))
+  );
+  const partiallySelectedFolders = foldersWithLists.filter(
+    (f) =>
+      f.lists.some((l: any) => selectedListIds.includes(l.id)) &&
+      !f.lists.every((l: any) => selectedListIds.includes(l.id))
+  );
 
   // Live exchange rate for cost estimate in step 5
   const { data: campaignExchangeRate } = useQuery({
@@ -1342,19 +1381,42 @@ export default function CampaignsPage() {
                   <p className="text-xs text-muted-foreground">The people who receive your campaign</p>
                 </div>
 
-                {/* Recipient Tabs: Lists | Segments | Individual contacts */}
-                <div className="flex items-center gap-1 border-b pb-2">
+                {/* Recipient Tabs: Lists | Folders | Segments | Individual contacts */}
+                <div className="flex items-center gap-1 border-b pb-2 flex-wrap">
                   <button
                     type="button"
                     onClick={() => setRecipientTab("lists")}
                     className={cn(
-                      "px-3.5 py-1.5 text-xs font-bold rounded-md transition-colors cursor-pointer",
+                      "px-3.5 py-1.5 text-xs font-bold rounded-md transition-colors cursor-pointer flex items-center gap-1.5",
                       recipientTab === "lists"
                         ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-sm"
                         : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
                     )}
                   >
-                    Lists
+                    <span>Lists</span>
+                    {selectedListIds.length > 0 && (
+                      <span className="px-1.5 py-0.2 bg-emerald-500 text-white rounded-full text-[10px] font-extrabold">
+                        {selectedListIds.length}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRecipientTab("folders")}
+                    className={cn(
+                      "px-3.5 py-1.5 text-xs font-bold rounded-md transition-colors cursor-pointer flex items-center gap-1.5",
+                      recipientTab === "folders"
+                        ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-sm"
+                        : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    )}
+                  >
+                    <Folder className="size-3.5" />
+                    <span>Folders</span>
+                    {fullySelectedFolders.length > 0 && (
+                      <span className="px-1.5 py-0.2 bg-emerald-500 text-white rounded-full text-[10px] font-extrabold">
+                        {fullySelectedFolders.length}
+                      </span>
+                    )}
                   </button>
                   <button
                     type="button"
@@ -1492,7 +1554,9 @@ export default function CampaignsPage() {
                                           />
                                           <div className="flex flex-col">
                                             <span className="font-semibold text-sm">{list.name}</span>
-                                            <span className="text-[10px] text-muted-foreground">ID: #{list.id}</span>
+                                            <span className="text-[10px] text-muted-foreground">
+                                              ID: #{list.id}{list.folderName && list.folderName !== "—" ? ` · ${list.folderName}` : ""}
+                                            </span>
                                           </div>
                                         </div>
                                         <span className="text-xs text-muted-foreground">
@@ -1538,7 +1602,176 @@ export default function CampaignsPage() {
                     </div>
                   )}
 
-                  {/* ── TAB 2: SEGMENTS ── */}
+                  {/* ── TAB 2: FOLDERS (attaches every list inside selected folder) ── */}
+                  {recipientTab === "folders" && (
+                    <div className="space-y-3">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between mb-1">
+                          <Label className="font-semibold text-sm">Attach folder(s)</Label>
+                          {selectedListIds.length > 0 && (
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                                {fullySelectedFolders.length > 0
+                                  ? `${fullySelectedFolders.length} ${fullySelectedFolders.length === 1 ? "folder" : "folders"} · `
+                                  : ""}
+                                {selectedListIds.length} {selectedListIds.length === 1 ? "list" : "lists"} selected
+                              </span>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => setSelectedListIds([])}
+                                className="h-auto p-0 text-xs text-red-600 hover:text-red-700 hover:bg-transparent"
+                              >
+                                Clear selection
+                              </Button>
+                            </div>
+                          )}
+                        </div>
+
+                        <Popover open={folderPopoverOpen} onOpenChange={setFolderPopoverOpen}>
+                          <PopoverTrigger asChild>
+                            <Button
+                              variant="outline"
+                              role="combobox"
+                              aria-expanded={folderPopoverOpen}
+                              className="w-full justify-between text-left font-normal h-10 border-input"
+                            >
+                              <span className="truncate flex items-center gap-2">
+                                <FolderOpen className="size-4 shrink-0 text-muted-foreground" />
+                                {fullySelectedFolders.length === 0 && partiallySelectedFolders.length === 0
+                                  ? "Search and attach folder(s) — selects all lists inside"
+                                  : fullySelectedFolders.length === 1 && partiallySelectedFolders.length === 0
+                                  ? `${fullySelectedFolders[0].name} (${fullySelectedFolders[0].lists.length} lists attached)`
+                                  : `${fullySelectedFolders.length} folder(s) attached${partiallySelectedFolders.length > 0 ? ` · ${partiallySelectedFolders.length} partial` : ""} (${selectedListIds.length} lists)`}
+                              </span>
+                              <ChevronsUpDown className="ml-2 size-4 shrink-0 opacity-50" />
+                            </Button>
+                          </PopoverTrigger>
+                          <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
+                            <Command>
+                              <CommandInput placeholder="Search folders by name or ID..." />
+                              <CommandList
+                                className="max-h-[300px] overflow-y-auto pointer-events-auto touch-auto p-1"
+                                onWheel={(e) => e.stopPropagation()}
+                              >
+                                <CommandEmpty>No folders found.</CommandEmpty>
+                                <CommandGroup>
+                                  <div className="flex items-center justify-between px-2 py-1.5 border-b border-border/50 text-xs">
+                                    <span className="text-muted-foreground">
+                                      Clicking a folder attaches every list inside it
+                                    </span>
+                                    <span className="text-muted-foreground">{foldersWithLists.length} folders</span>
+                                  </div>
+                                  {foldersWithLists.map((folder) => {
+                                    const folderListIds = folder.lists.map((l: any) => l.id);
+                                    const selectedCount = folderListIds.filter((id: number) => selectedListIds.includes(id)).length;
+                                    const allSelected = selectedCount === folderListIds.length && folderListIds.length > 0;
+                                    const isPartial = selectedCount > 0 && !allSelected;
+                                    const uniqueValue = `${folder.name} id-${folder.id}`;
+                                    return (
+                                      <CommandItem
+                                        key={folder.id}
+                                        value={uniqueValue}
+                                        onSelect={() => toggleFolderSelection(folder)}
+                                        className="cursor-pointer flex items-center justify-between py-2.5 gap-3"
+                                      >
+                                        <div className="flex items-center gap-2.5 min-w-0">
+                                          <Checkbox
+                                            checked={allSelected ? true : isPartial ? "indeterminate" : false}
+                                            onCheckedChange={() => toggleFolderSelection(folder)}
+                                          />
+                                          <Folder className={cn("size-4 shrink-0", allSelected ? "text-emerald-500" : "text-muted-foreground")} />
+                                          <div className="flex flex-col min-w-0">
+                                            <span className="font-semibold text-sm truncate">{folder.name}</span>
+                                            <span className="text-[10px] text-muted-foreground truncate">
+                                              ID: #{folder.id} · {folder.lists.length} {folder.lists.length === 1 ? "list" : "lists"}
+                                              {isPartial ? ` (${selectedCount}/${folder.lists.length} selected)` : ""}
+                                            </span>
+                                          </div>
+                                        </div>
+                                        <span className="text-xs text-muted-foreground shrink-0">
+                                          ({folder.totalMembershipCount.toLocaleString()} contacts)
+                                        </span>
+                                      </CommandItem>
+                                    );
+                                  })}
+                                </CommandGroup>
+                              </CommandList>
+                            </Command>
+                          </PopoverContent>
+                        </Popover>
+
+                        {/* Attached Folder Summary Cards */}
+                        {(fullySelectedFolders.length > 0 || partiallySelectedFolders.length > 0) && (
+                          <div className="space-y-2 pt-2">
+                            {fullySelectedFolders.map((folder) => (
+                              <div
+                                key={folder.id}
+                                className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 p-3 space-y-1.5"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <FolderOpen className="size-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                    <span className="font-bold text-sm text-emerald-900 dark:text-emerald-100 truncate">
+                                      {folder.name}
+                                    </span>
+                                    <Badge variant="secondary" className="text-[10px] bg-emerald-600 text-white shrink-0">
+                                      All {folder.lists.length} {folder.lists.length === 1 ? "list" : "lists"}
+                                    </Badge>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleFolderSelection(folder)}
+                                    className="text-emerald-700 dark:text-emerald-300 hover:text-red-500 cursor-pointer shrink-0"
+                                    title="Remove folder and all its lists"
+                                  >
+                                    <X className="size-4" />
+                                  </button>
+                                </div>
+                                <div className="flex flex-wrap gap-1">
+                                  {folder.lists.map((l: any) => (
+                                    <span
+                                      key={l.id}
+                                      className="text-[11px] px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900/70 border border-emerald-200/80 dark:border-emerald-800/80 text-slate-700 dark:text-slate-200"
+                                    >
+                                      {l.name} <span className="text-muted-foreground">({Number(l.contactCount ?? 0).toLocaleString()})</span>
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            ))}
+                            {partiallySelectedFolders.map((folder) => {
+                              const pickedCount = folder.lists.filter((l: any) => selectedListIds.includes(l.id)).length;
+                              return (
+                                <div
+                                  key={folder.id}
+                                  className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 p-3 flex items-center justify-between gap-2 text-xs"
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <Folder className="size-4 text-amber-600 shrink-0" />
+                                    <span className="font-semibold truncate">{folder.name}</span>
+                                    <span className="text-muted-foreground">({pickedCount}/{folder.lists.length} lists selected)</span>
+                                  </div>
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 text-xs shrink-0"
+                                    onClick={() => toggleFolderSelection(folder)}
+                                  >
+                                    Attach all {folder.lists.length}
+                                  </Button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* ── TAB 3: SEGMENTS ── */}
                   {recipientTab === "segments" && (
                     <div className="p-6 bg-muted/20 border rounded-lg text-center space-y-2">
                       <p className="text-sm font-semibold">Dynamic Contact Segments</p>
@@ -1729,6 +1962,14 @@ export default function CampaignsPage() {
                           ? `${individualEmails.length} recipients`
                           : `${isLoadingAudienceStats ? "..." : (audienceStats?.sendable ?? audienceStats?.subscribed ?? 0).toLocaleString()} recipients`}
                       </span>
+                      {recipientTab !== "individual" && selectedListIds.length > 0 && (
+                        <span className="text-xs font-medium text-muted-foreground">
+                          across {selectedListIds.length} {selectedListIds.length === 1 ? "list" : "lists"}
+                          {fullySelectedFolders.length > 0
+                            ? ` (${fullySelectedFolders.length} ${fullySelectedFolders.length === 1 ? "folder" : "folders"})`
+                            : ""}
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs text-muted-foreground">
                       Big lists are fine: whatever doesn't fit today's send limit goes out by itself over the next days.
