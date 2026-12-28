@@ -102,6 +102,7 @@ const TEXT_COLOR_PRESETS = [
 
 const EMPTY_SHELL: HtmlDocumentShell = {
   isFullDoc: false,
+  isEmailLayout: false,
   doctype: "",
   htmlOpen: "",
   headHtml: "",
@@ -194,12 +195,14 @@ export default function SimpleEditor({
   const docShellRef = useRef<HtmlDocumentShell>(EMPTY_SHELL);
   const [docMeta, setDocMeta] = useState<{
     isFullDoc: boolean;
+    isEmailLayout: boolean;
     detectedWidth: number;
     bodyBackgroundColor: string;
     bodyClassName: string;
     fontImports: string[];
   }>({
     isFullDoc: false,
+    isEmailLayout: false,
     detectedWidth: 800,
     bodyBackgroundColor: "#ffffff",
     bodyClassName: "",
@@ -210,6 +213,7 @@ export default function SimpleEditor({
   const [viewMode, setViewMode] = useState<CanvasViewMode>("fit");
   const [viewportWidth, setViewportWidth] = useState(1100);
   const [canvasContentHeight, setCanvasContentHeight] = useState(600);
+  const [canvasContentWidth, setCanvasContentWidth] = useState(800);
 
   // Preview dialog state
   const [previewDoc, setPreviewDoc] = useState<string | null>(null);
@@ -287,18 +291,19 @@ export default function SimpleEditor({
   const lastRangeRef = useRef<Range | null>(null);
   const initializedRef = useRef(false);
 
-  // Compute active canvas width & zoom
+  // Compute active canvas width & zoom (never smaller than the email's real scrollWidth in Fit/100% modes)
+  const effectiveTemplateWidth = Math.max(docMeta.detectedWidth, canvasContentWidth);
   const activeCanvasWidth =
     viewMode === "mobile"
       ? 390
       : viewMode === "email600"
       ? 600
-      : docMeta.detectedWidth;
+      : effectiveTemplateWidth;
 
   const availableWidth = Math.max(320, viewportWidth - 64);
   const activeZoom =
     viewMode === "fit"
-      ? Math.min(1, Math.max(0.4, availableWidth / activeCanvasWidth))
+      ? Math.min(1, Math.max(0.35, availableWidth / activeCanvasWidth))
       : 1;
 
   // ── History helpers ────────────────────────────────────────────────────────
@@ -330,11 +335,13 @@ export default function SimpleEditor({
     docShellRef.current = shell;
     setDocMeta({
       isFullDoc: shell.isFullDoc,
+      isEmailLayout: shell.isEmailLayout,
       detectedWidth: shell.detectedWidth,
       bodyBackgroundColor: shell.bodyBackgroundColor,
       bodyClassName: shell.bodyClassName,
       fontImports: shell.fontImports,
     });
+    setCanvasContentWidth(shell.detectedWidth);
   }, []);
 
   // ── Counts & byte size ─────────────────────────────────────────────────────
@@ -421,7 +428,13 @@ export default function SimpleEditor({
     // Measure after DOM paint
     requestAnimationFrame(() => {
       updateCounts();
-      if (editorRef.current) setCanvasContentHeight(Math.max(600, editorRef.current.scrollHeight));
+      if (editorRef.current) {
+        setCanvasContentHeight(Math.max(600, editorRef.current.scrollHeight));
+        const realW = editorRef.current.scrollWidth;
+        if (realW > shell.detectedWidth && shell.isEmailLayout) {
+          setCanvasContentWidth(Math.min(1600, realW));
+        }
+      }
     });
   }, [initialHtml, applyShellMeta, syncHistoryFlags, updateCounts]);
 
@@ -1426,7 +1439,9 @@ export default function SimpleEditor({
 
   const sizeWarn = htmlBytes >= GMAIL_CLIP_WARN_BYTES;
   const sizeDanger = htmlBytes >= GMAIL_CLIP_LIMIT_BYTES;
-  const canvasPaddingClass = docMeta.isFullDoc ? "p-0" : "p-8";
+  // Never add outer p-8 padding on table-based emails (even if <head>/<body> were stripped earlier):
+  // p-8 stole 64px from a 960px table and clipped the right edge!
+  const canvasPaddingClass = docMeta.isFullDoc || docMeta.isEmailLayout ? "p-0" : "p-8";
 
   // Helper to clamp floating toolbar horizontally inside sizer bounds
   const clampToolbarLeft = (left: number, estWidth = 340) => {
@@ -2161,7 +2176,9 @@ export default function SimpleEditor({
           {/* Scaled Email Paper */}
           <div
             ref={scaleWrapRef}
-            className="border shadow-md rounded-md overflow-hidden origin-top-left"
+            className={`shadow-md rounded-md ring-1 ring-border origin-top-left box-content ${
+              viewMode === "mobile" || viewMode === "email600" ? "overflow-x-auto" : "overflow-visible"
+            }`}
             style={{
               width: `${activeCanvasWidth}px`,
               backgroundColor: docMeta.bodyBackgroundColor || "#ffffff",

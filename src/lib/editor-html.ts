@@ -5,6 +5,8 @@
 
 export interface HtmlDocumentShell {
   isFullDoc: boolean;
+  /** True for full HTML docs OR table-based email layouts (even if <head>/<body> were stripped earlier). */
+  isEmailLayout: boolean;
   doctype: string;
   htmlOpen: string;
   headHtml: string;
@@ -129,11 +131,13 @@ export function splitHtmlDocument(html: string): {
 } {
   const raw = html || "";
   const bodyOpenMatch = /<body\b[^>]*>/i.exec(raw);
+  const hasLayoutTable = /<table\b[^>]*\b(?:width\s*=\s*["']?(?:[4-9]\d{2}|1\d{3})|style\s*=\s*["'][^"']*(?:width|max-width|min-width)\s*:\s*(?:[4-9]\d{2}|1\d{3})px)/i.test(raw);
 
   if (!bodyOpenMatch) {
     return {
       shell: {
         isFullDoc: false,
+        isEmailLayout: hasLayoutTable,
         doctype: "",
         htmlOpen: "",
         headHtml: "",
@@ -181,6 +185,7 @@ export function splitHtmlDocument(html: string): {
   return {
     shell: {
       isFullDoc: true,
+      isEmailLayout: true,
       doctype,
       htmlOpen,
       headHtml,

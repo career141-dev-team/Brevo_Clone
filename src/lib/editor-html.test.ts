@@ -39,6 +39,17 @@ test("splitHtmlDocument & joinHtmlDocument preserve full email wrapper verbatim"
   assert.equal(rejoined, original);
 });
 
+test("splitHtmlDocument marks stripped table-based emails as isEmailLayout so no p-8 padding clips them", () => {
+  const stripped = `<table role="presentation" width="960" style="width:960px;min-width:960px;"><tr><td>Hero</td></tr></table>`;
+  const { shell } = splitHtmlDocument(stripped);
+  assert.equal(shell.isFullDoc, false);
+  assert.equal(shell.isEmailLayout, true);
+  assert.equal(shell.detectedWidth, 960);
+
+  const plain = `<p>Just a note</p>`;
+  assert.equal(splitHtmlDocument(plain).shell.isEmailLayout, false);
+});
+
 test("splitHtmlDocument leaves plain HTML snippets untouched", () => {
   const snippet = `<p>Hello <strong>World</strong></p>`;
   const { shell, bodyInner } = splitHtmlDocument(snippet);
