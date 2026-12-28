@@ -258,7 +258,7 @@ export const EMAIL_FONTS: EmailFontSpec[] = [
     name: "Poppins",
     stack: "'Poppins', Arial, Helvetica, sans-serif",
     category: "google",
-    googleCssUrl: "https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&display=swap",
+    googleCssUrl: "https://fonts.googleapis.com/css2?family=Poppins:wght@200;300;400;500;600;700;800;900&display=swap",
     msoFallback: "Arial",
   },
   {
@@ -374,6 +374,39 @@ export function detectUsedGoogleFonts(html: string): EmailFontSpec[] {
   return used;
 }
 
+function splitLeadingHeadNodes(html: string): { leadingHead: string; bodyContent: string } {
+  let cursor = 0;
+  const len = html.length;
+  for (;;) {
+    while (cursor < len && /\s/.test(html[cursor])) cursor++;
+    const rest = html.slice(cursor);
+    if (!rest) break;
+    if (rest.startsWith("<!--")) {
+      const endIf = /^<!--\[if[\s\S]*?<!\[endif\]-->/i.exec(rest);
+      if (endIf) { cursor += endIf[0].length; continue; }
+      const endComment = rest.indexOf("-->");
+      if (endComment >= 0) { cursor += endComment + 3; continue; }
+      break;
+    }
+    const metaOrLink = /^<(meta|link)\b[^>]*>/i.exec(rest);
+    if (metaOrLink) { cursor += metaOrLink[0].length; continue; }
+    const paired = /^<(title|style)\b[^>]*>[\s\S]*?<\/\1\s*>/i.exec(rest);
+    if (paired) { cursor += paired[0].length; continue; }
+    break;
+  }
+  return {
+    leadingHead: html.slice(0, cursor).trim(),
+    bodyContent: html.slice(cursor).trim(),
+  };
+}
+
+function findExistingGoogleFontUrl(html: string, fontName: string): string | null {
+  const token = `family=${encodeURIComponent(fontName).replace(/%20/g, "+")}`;
+  const re = new RegExp(`https://fonts\\.googleapis\\.com/css2?[^"'\\s)<>]*${token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[^"'\\s)<>]*`, "i");
+  const m = re.exec(html);
+  return m ? m[0].replace(/&amp;/g, "&") : null;
+}
+
 export function ensureWebFontsInHtml(html: string): string {
   if (!html) return "";
   const converted = convertLegacyFontTags(html);
@@ -384,17 +417,18 @@ export function ensureWebFontsInHtml(html: string): string {
   const additions: string[] = [];
 
   for (const font of usedFonts) {
+    const fontUrl = findExistingGoogleFontUrl(converted, font.name) || font.googleCssUrl!;
     const familyToken = `family=${encodeURIComponent(font.name).replace(/%20/g, "+")}`;
     const hasLink = new RegExp(`<link[^>]+fonts\\.googleapis\\.com[^>]+${familyToken.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i").test(converted);
     const hasImport = new RegExp(`@import[^>]+fonts\\.googleapis\\.com[^>]+${familyToken.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i").test(converted);
     if (!hasLink && !hasImport) {
       additions.push(
-        `<!--[if !mso]><!--><link rel="stylesheet" href="${font.googleCssUrl}"><style>@import url("${font.googleCssUrl}");</style><!--<![endif]-->`
+        `<!--[if !mso]><!--><link rel="stylesheet" href="${fontUrl}"><style>@import url("${fontUrl}");</style><!--<![endif]-->`
       );
     } else if (!hasLink) {
-      additions.push(`<!--[if !mso]><!--><link rel="stylesheet" href="${font.googleCssUrl}"><!--<![endif]-->`);
+      additions.push(`<!--[if !mso]><!--><link rel="stylesheet" href="${fontUrl}"><!--<![endif]-->`);
     } else if (!hasImport) {
-      additions.push(`<!--[if !mso]><!--><style>@import url("${font.googleCssUrl}");</style><!--<![endif]-->`);
+      additions.push(`<!--[if !mso]><!--><style>@import url("${fontUrl}");</style><!--<![endif]-->`);
     }
   }
 
@@ -403,22 +437,28 @@ export function ensureWebFontsInHtml(html: string): string {
     additions.push(`<!--[if mso]><style>td,div,p,span,a{mso-font-alt:${fallback};}</style><![endif]-->`);
   }
 
-  if (additions.length === 0) return converted;
-  const block = `${additions.join("\n")}\n`;
-
   if (headCloseMatch) {
+    if (additions.length === 0) return converted;
+    const block = `${additions.join("\n")}\n`;
     return converted.slice(0, headCloseMatch.index) + block + converted.slice(headCloseMatch.index);
   }
 
+  const { leadingHead, bodyContent } = splitLeadingHeadNodes(converted);
+  const hasCharset = /<meta[^>]+charset=/i.test(leadingHead);
+  const hasViewport = /<meta[^>]+name=["']viewport["']/i.test(leadingHead);
+  const defaultMeta = [
+    hasCharset ? "" : `<meta charset="utf-8">`,
+    hasViewport ? "" : `<meta name="viewport" content="width=device-width,initial-scale=1">`,
+  ].filter(Boolean).join("\n");
+  const headInner = [defaultMeta, leadingHead, additions.join("\n")].filter(Boolean).join("\n");
   const firstFont = usedFonts[0];
   return `<!DOCTYPE html>
 <html>
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-${block}</head>
+${headInner}
+</head>
 <body style="margin:0;padding:0;font-family:${firstFont.stack};">
-${converted}
+${bodyContent}
 </body>
 </html>`;
 }

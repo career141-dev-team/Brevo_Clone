@@ -44,3 +44,23 @@ test("preserveEmailFonts leaves email-safe Arial HTML compact with no web font t
   const safe = `<p style="font-family: Arial, Helvetica, sans-serif;">Plain email</p>`;
   assert.equal(preserveEmailFonts(safe), safe);
 });
+
+test("preserveEmailFonts lifts stripped head nodes cleanly into <head> and keeps exact Poppins weights", () => {
+  const stripped = `<meta charset="utf-8"><meta name="viewport" content="width=960">
+<title>Talent Pulse</title>
+<!--[if !mso]><!--><style>@import url("https://fonts.googleapis.com/css2?family=Poppins:wght@200;400;500;700;800;900&display=swap");</style><!--<![endif]-->
+<table width="960"><tr><td style="font-family:Poppins,Arial,sans-serif;font-weight:900;">Hero</td></tr></table>`;
+  const out = preserveEmailFonts(stripped);
+  const headEnd = out.indexOf("</head>");
+  const bodyStart = out.indexOf("<body");
+  assert.ok(headEnd > 0 && bodyStart > headEnd);
+  const head = out.slice(0, headEnd);
+  const body = out.slice(bodyStart);
+  assert.match(head, /width=960/);
+  assert.doesNotMatch(head, /width=device-width/);
+  assert.match(head, /<link rel="stylesheet" href="https:\/\/fonts\.googleapis\.com\/css2\?family=Poppins:wght@200;400;500;700;800;900&display=swap">/);
+  assert.match(head, /@import url\("https:\/\/fonts\.googleapis\.com\/css2\?family=Poppins:wght@200;400;500;700;800;900&display=swap"\)/);
+  assert.doesNotMatch(body, /<meta\b/i);
+  assert.doesNotMatch(body, /@import/i);
+  assert.match(body, /<table width="960">/);
+});
