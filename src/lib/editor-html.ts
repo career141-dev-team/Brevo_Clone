@@ -147,7 +147,7 @@ export function splitHtmlDocument(html: string): {
         htmlClose: "",
         bodyBackgroundColor: "#ffffff",
         bodyClassName: "",
-        fontImports: [],
+        fontImports: extractFontImports(raw),
         detectedWidth: detectTemplateWidth(raw),
       },
       bodyInner: raw,

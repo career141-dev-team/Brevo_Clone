@@ -50,6 +50,15 @@ test("splitHtmlDocument marks stripped table-based emails as isEmailLayout so no
   assert.equal(splitHtmlDocument(plain).shell.isEmailLayout, false);
 });
 
+test("splitHtmlDocument extracts fontImports even when <head>/<body> were stripped", () => {
+  const stripped = `<style>@import url("https://fonts.googleapis.com/css2?family=Poppins:wght@200;400;700&display=swap");</style><table width="960"><tr><td>Hi</td></tr></table>`;
+  const { shell } = splitHtmlDocument(stripped);
+  assert.equal(shell.isFullDoc, false);
+  assert.deepEqual(shell.fontImports, [
+    "https://fonts.googleapis.com/css2?family=Poppins:wght@200;400;700&display=swap",
+  ]);
+});
+
 test("splitHtmlDocument leaves plain HTML snippets untouched", () => {
   const snippet = `<p>Hello <strong>World</strong></p>`;
   const { shell, bodyInner } = splitHtmlDocument(snippet);
