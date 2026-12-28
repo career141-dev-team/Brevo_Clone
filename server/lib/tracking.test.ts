@@ -51,3 +51,13 @@ test("short HMAC click links are compact, verifiable, and reject tampering", () 
   const emToken = emailUrl.split("/api/track/c/")[1];
   assert.deepEqual(verifyShortClickToken(emToken), { linkId: 42, contactId: null, email: "user@example.com" });
 });
+
+test("never rewrites <link> stylesheet / Google Fonts URLs into click trackers", () => {
+  const html = `<html><head><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;700&display=swap"><link rel="preconnect" href="https://fonts.gstatic.com"></head><body><a href="https://career141.com/apply">Apply</a></body></html>`;
+  const urls = extractTrackableUrls(html);
+  assert.deepEqual(urls, ["https://career141.com/apply"]);
+  const out = injectTracking(html, "r@x.com", 7);
+  assert.ok(out.includes(`href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;700&display=swap"`));
+  assert.ok(out.includes(`href="https://fonts.gstatic.com"`));
+  assert.equal(destinations(out).length, 1);
+});

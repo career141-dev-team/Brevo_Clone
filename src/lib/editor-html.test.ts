@@ -7,6 +7,8 @@ import {
   normalizeLinkUrl,
   utf8ByteLength,
   formatKb,
+  convertLegacyFontTags,
+  ensureWebFontsInHtml,
 } from "./editor-html.ts";
 
 test("splitHtmlDocument & joinHtmlDocument preserve full email wrapper verbatim", () => {
@@ -66,4 +68,18 @@ test("utf8ByteLength & formatKb handle unicode", () => {
   assert.equal(utf8ByteLength("abc"), 3);
   assert.equal(utf8ByteLength("–"), 3);
   assert.equal(formatKb(1024), "1.0 KB");
+});
+
+test("convertLegacyFontTags & ensureWebFontsInHtml preserve Google Fonts cleanly", () => {
+  const html = `<p><font face="Poppins" size="5" color="#01099c">Headline</font></p>`;
+  const converted = convertLegacyFontTags(html);
+  assert.doesNotMatch(converted, /<font\b/i);
+  assert.match(converted, /font-family: 'Poppins', Arial, Helvetica, sans-serif;/);
+  assert.match(converted, /font-size: 24px;/);
+  assert.match(converted, /color: #01099c;/);
+
+  const wrapped = ensureWebFontsInHtml(converted);
+  assert.match(wrapped, /<link rel="stylesheet" href="https:\/\/fonts\.googleapis\.com\/css2\?family=Poppins/);
+  const { shell } = splitHtmlDocument(wrapped);
+  assert.ok(shell.fontImports.some((u) => u.includes("family=Poppins")));
 });

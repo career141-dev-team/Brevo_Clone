@@ -6,6 +6,7 @@ import { sesClient, sesv2Client } from "./ses.js";
 import { extractTrackableUrls, hashTrackUrl, injectTracking, makeUnsubscribeUrl } from "./tracking.js";
 import { hostEmbeddedImages } from "./embedded-images.js";
 import { checkEmailContent, plainTextOf } from "./content-check.js";
+import { preserveEmailFonts } from "./email-fonts.js";
 import { isValidEmail, tidyEmail } from "./candidates.js";
 import { filterRecipientsByHygiene } from "./email-hygiene.js";
 import { parseIds } from "./list-usage.js";
@@ -49,6 +50,9 @@ export function normalizeEmailHtml(html: string): string {
   // Rewrite relative or localhost /api/download URLs to production domain
   normalized = normalized.replace(/https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/api\/download/g, `${baseUrl}/api/download`);
   normalized = normalized.replace(/href=(["'])\/api\/download/g, `href=$1${baseUrl}/api/download`);
+
+  // Convert legacy <font> tags to inline CSS stacks and ensure Google Fonts load in <head>
+  normalized = preserveEmailFonts(normalized);
 
   return normalized;
 }

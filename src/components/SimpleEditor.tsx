@@ -30,6 +30,12 @@ import {
   normalizeLinkUrl,
   utf8ByteLength,
   formatKb,
+  EMAIL_FONTS,
+  getFontSpec,
+  getFontStack,
+  convertLegacyFontTags,
+  detectUsedGoogleFonts,
+  ensureWebFontsInHtml,
   type HtmlDocumentShell,
 } from "@/lib/editor-html.ts";
 import { toast } from "sonner";
@@ -592,6 +598,38 @@ export default function SimpleEditor({
     pushHistory();
   };
 
+  const applyCustomFontFamily = (fontName: string) => {
+    if (!editorRef.current) return;
+    const stack = getFontStack(fontName);
+    const spec = getFontSpec(fontName);
+
+    // Ensure Google Font is loaded immediately in the editor canvas.
+    if (spec?.googleCssUrl) {
+      setDocMeta((prev) =>
+        prev.fontImports.includes(spec.googleCssUrl!)
+          ? prev
+          : { ...prev, fontImports: [...prev.fontImports, spec.googleCssUrl!] }
+      );
+    }
+
+    editorRef.current.focus();
+    restoreSelection();
+    document.execCommand("fontName", false, "__BREVO_FONT__");
+    editorRef.current.querySelectorAll('font[face="__BREVO_FONT__"]').forEach((fontEl) => {
+      const span = document.createElement("span");
+      span.style.fontFamily = stack;
+      span.innerHTML = fontEl.innerHTML;
+      fontEl.parentNode?.replaceChild(span, fontEl);
+    });
+    // Also clean any font-family wrapper Chrome inserted with styleWithCSS.
+    editorRef.current.querySelectorAll<HTMLElement>('[style*="__BREVO_FONT__"]').forEach((el) => {
+      el.style.fontFamily = stack;
+    });
+    updateCounts();
+    saveSelection();
+    pushHistory();
+  };
+
   const applyCustomFontSize = (pixelSize: string) => {
     if (!editorRef.current) return;
     editorRef.current.focus();
@@ -609,22 +647,7 @@ export default function SimpleEditor({
     pushHistory();
   };
 
-  const convertFontTagsToInlineStyle = (html: string): string => {
-    if (!html) return "";
-    const sizeMap: Record<string, string> = {
-      "1": "10px",
-      "2": "13px",
-      "3": "16px",
-      "4": "18px",
-      "5": "24px",
-      "6": "32px",
-      "7": "48px",
-    };
-    return html.replace(/<font[^>]*size=["']?(\d+)["']?[^>]*>(.*?)<\/font>/gi, (_m, size, content) => {
-      const px = sizeMap[size] || "16px";
-      return `<span style="font-size: ${px};">${content}</span>`;
-    });
-  };
+  const convertFontTagsToInlineStyle = (html: string): string => convertLegacyFontTags(html);
 
   // ── Clear Highlight / Text Color ───────────────────────────────────────────
   const clearHighlight = () => {
@@ -1397,6 +1420,7 @@ export default function SimpleEditor({
       );
       html = joinHtmlDocument(docShellRef.current, cleanBody);
     }
+    html = ensureWebFontsInHtml(html);
     onSave(name, html);
   };
 
@@ -1522,7 +1546,7 @@ export default function SimpleEditor({
             onClick={() => {
               const raw = currentFullHtml();
               const { shell, bodyInner } = splitHtmlDocument(raw);
-              setPreviewDoc(joinHtmlDocument(shell, convertFontTagsToInlineStyle(bodyInner)));
+              setPreviewDoc(ensureWebFontsInHtml(joinHtmlDocument(shell, convertFontTagsToInlineStyle(bodyInner))));
               setPreviewDevice("desktop");
             }}
           >
@@ -1544,7 +1568,13 @@ export default function SimpleEditor({
             <div>
               <DialogTitle>Preview: {name}</DialogTitle>
               <p className="text-xs text-muted-foreground mt-0.5">
-                {docMeta.detectedWidth}px template • {formatKb(htmlBytes)} — send a test email from a campaign's review step to check real inbox rendering.
+                {docMeta.detectedWidth}px template • {formatKb(htmlBytes)}
+                {(() => {
+                  const used = detectUsedGoogleFonts(previewDoc ?? "");
+                  return used.length > 0
+                    ? ` • Web font (${used.map((f) => f.name).join(", ")}) loads in Apple Mail/iOS/Outlook Mac; Gmail Web & Outlook Windows fall back to ${used[0].msoFallback}.`
+                    : " • Email-safe font (renders identically across Gmail, Outlook & Apple Mail).";
+                })()}
               </p>
             </div>
             <div className="flex items-center bg-muted p-0.5 rounded-md border shrink-0">
@@ -1624,14 +1654,28 @@ export default function SimpleEditor({
           </Button>
           <div className="w-px h-5 bg-border mx-1" />
 
-          {/* Font family */}
-          <Select defaultValue="Arial" onValueChange={(v) => execCmd("fontName", v)}>
-            <SelectTrigger className="w-28 h-8 border-transparent hover:border-input text-sm">
+          {/* Font family (inline CSS stack + automatic Google Font head loader) */}
+          <Select defaultValue="Arial" onValueChange={(v) => applyCustomFontFamily(v)}>
+            <SelectTrigger className="w-32 h-8 border-transparent hover:border-input text-sm" onMouseDown={saveSelection}>
               <SelectValue />
             </SelectTrigger>
-            <SelectContent>
-              {["Arial","Poppins","Helvetica","Times New Roman","Georgia","Courier New","Verdana","Trebuchet MS"].map((f) => (
-                <SelectItem key={f} value={f} style={{ fontFamily: f }}>{f}</SelectItem>
+            <SelectContent className="w-56">
+              <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                Email-Safe (All Clients)
+              </div>
+              {EMAIL_FONTS.filter((f) => f.category === "safe").map((f) => (
+                <SelectItem key={f.name} value={f.name} onMouseDown={saveSelection} style={{ fontFamily: f.stack }}>
+                  {f.name}
+                </SelectItem>
+              ))}
+              <div className="h-px bg-border my-1" />
+              <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
+                Web Fonts (+ Arial Fallback)
+              </div>
+              {EMAIL_FONTS.filter((f) => f.category === "google").map((f) => (
+                <SelectItem key={f.name} value={f.name} onMouseDown={saveSelection} style={{ fontFamily: f.stack }}>
+                  {f.name}
+                </SelectItem>
               ))}
             </SelectContent>
           </Select>

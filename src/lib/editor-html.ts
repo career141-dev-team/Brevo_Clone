@@ -48,14 +48,18 @@ function parseBodyClass(bodyOpen: string): string {
 }
 
 /**
- * Extracts @import font URLs (e.g. Google Fonts) from <head> style tags.
+ * Extracts Google Fonts URLs from both @import url(...) and <link href="..."> tags in <head>.
  */
 function extractFontImports(headHtml: string): string[] {
   if (!headHtml) return [];
   const imports: string[] = [];
-  const regex = /@import\s+url\((['"]?)(https:\/\/fonts\.googleapis\.com\/[^'")]+)\1\)\s*;?/gi;
+  const importRe = /@import\s+url\((['"]?)(https:\/\/fonts\.googleapis\.com\/[^'")]+)\1\)\s*;?/gi;
   let m: RegExpExecArray | null;
-  while ((m = regex.exec(headHtml)) !== null) {
+  while ((m = importRe.exec(headHtml)) !== null) {
+    if (!imports.includes(m[2])) imports.push(m[2]);
+  }
+  const linkRe = /<link\b[^>]+href\s*=\s*(['"])(https:\/\/fonts\.googleapis\.com\/[^'"]+)\1/gi;
+  while ((m = linkRe.exec(headHtml)) !== null) {
     if (!imports.includes(m[2])) imports.push(m[2]);
   }
   return imports;
@@ -224,4 +228,192 @@ export function utf8ByteLength(str: string): number {
 
 export function formatKb(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+// ─── Email-Safe & Google Font Helpers ──────────────────────────────────────────
+
+export interface EmailFontSpec {
+  name: string;
+  stack: string;
+  category: "safe" | "google";
+  googleCssUrl?: string;
+  msoFallback: string;
+}
+
+export const EMAIL_FONTS: EmailFontSpec[] = [
+  { name: "Arial", stack: "Arial, Helvetica, sans-serif", category: "safe", msoFallback: "Arial" },
+  { name: "Helvetica", stack: "Helvetica, Arial, sans-serif", category: "safe", msoFallback: "Arial" },
+  { name: "Georgia", stack: "Georgia, 'Times New Roman', serif", category: "safe", msoFallback: "Georgia" },
+  { name: "Times New Roman", stack: "'Times New Roman', Times, serif", category: "safe", msoFallback: "Times New Roman" },
+  { name: "Verdana", stack: "Verdana, Geneva, sans-serif", category: "safe", msoFallback: "Verdana" },
+  { name: "Trebuchet MS", stack: "'Trebuchet MS', Helvetica, sans-serif", category: "safe", msoFallback: "Arial" },
+  { name: "Tahoma", stack: "Tahoma, Geneva, sans-serif", category: "safe", msoFallback: "Tahoma" },
+  { name: "Courier New", stack: "'Courier New', Courier, monospace", category: "safe", msoFallback: "Courier New" },
+  {
+    name: "Poppins",
+    stack: "'Poppins', Arial, Helvetica, sans-serif",
+    category: "google",
+    googleCssUrl: "https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700;800&display=swap",
+    msoFallback: "Arial",
+  },
+  {
+    name: "Roboto",
+    stack: "'Roboto', Arial, Helvetica, sans-serif",
+    category: "google",
+    googleCssUrl: "https://fonts.googleapis.com/css2?family=Roboto:wght@300;400;500;700&display=swap",
+    msoFallback: "Arial",
+  },
+  {
+    name: "Open Sans",
+    stack: "'Open Sans', Arial, Helvetica, sans-serif",
+    category: "google",
+    googleCssUrl: "https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;500;600;700&display=swap",
+    msoFallback: "Arial",
+  },
+  {
+    name: "Lato",
+    stack: "'Lato', Arial, Helvetica, sans-serif",
+    category: "google",
+    googleCssUrl: "https://fonts.googleapis.com/css2?family=Lato:wght@300;400;700;900&display=swap",
+    msoFallback: "Arial",
+  },
+  {
+    name: "Montserrat",
+    stack: "'Montserrat', Arial, Helvetica, sans-serif",
+    category: "google",
+    googleCssUrl: "https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700;800&display=swap",
+    msoFallback: "Arial",
+  },
+  {
+    name: "Inter",
+    stack: "'Inter', Arial, Helvetica, sans-serif",
+    category: "google",
+    googleCssUrl: "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap",
+    msoFallback: "Arial",
+  },
+];
+
+const FONT_BY_LOWER = new Map(EMAIL_FONTS.map((f) => [f.name.toLowerCase(), f]));
+
+const LEGACY_FONT_SIZES: Record<string, string> = {
+  "1": "10px",
+  "2": "13px",
+  "3": "16px",
+  "4": "18px",
+  "5": "24px",
+  "6": "32px",
+  "7": "48px",
+};
+
+export function getFontSpec(name: string): EmailFontSpec | undefined {
+  return FONT_BY_LOWER.get(name.replace(/['"]/g, "").trim().toLowerCase());
+}
+
+export function getFontStack(rawFace: string): string {
+  const cleaned = rawFace.replace(/['"]/g, "").trim();
+  if (!cleaned) return "Arial, Helvetica, sans-serif";
+  if (cleaned.includes(",")) return rawFace.trim();
+  const known = FONT_BY_LOWER.get(cleaned.toLowerCase());
+  if (known) return known.stack;
+  const quoted = /\s/.test(cleaned) ? `'${cleaned}'` : cleaned;
+  return `${quoted}, Arial, Helvetica, sans-serif`;
+}
+
+function parseTagAttr(attrs: string, name: string): string | null {
+  const re = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i");
+  const m = re.exec(attrs);
+  if (!m) return null;
+  return (m[1] ?? m[2] ?? m[3] ?? "").trim();
+}
+
+/**
+ * Converts HTML4 <font face="..." size="..." color="..."> tags into email-safe inline CSS <span> tags.
+ */
+export function convertLegacyFontTags(html: string): string {
+  if (!html || !/<font\b/i.test(html)) return html || "";
+  let current = html;
+  const leafRe = /<font\b([^>]*)>((?:(?!<font\b)[\s\S])*?)<\/font\s*>/gi;
+  for (let pass = 0; pass < 12; pass++) {
+    let changed = false;
+    current = current.replace(leafRe, (_match, attrs: string, inner: string) => {
+      changed = true;
+      const styles: string[] = [];
+      const existingStyle = parseTagAttr(attrs, "style");
+      const face = parseTagAttr(attrs, "face");
+      const size = parseTagAttr(attrs, "size");
+      const color = parseTagAttr(attrs, "color");
+      if (face) styles.push(`font-family: ${getFontStack(face)}`);
+      if (size && LEGACY_FONT_SIZES[size]) styles.push(`font-size: ${LEGACY_FONT_SIZES[size]}`);
+      if (color) styles.push(`color: ${color}`);
+      if (existingStyle) styles.push(existingStyle.replace(/;+\s*$/, ""));
+      if (styles.length === 0) return inner;
+      return `<span style="${styles.join("; ")};">${inner}</span>`;
+    });
+    if (!changed) break;
+  }
+  return current;
+}
+
+export function detectUsedGoogleFonts(html: string): EmailFontSpec[] {
+  if (!html) return [];
+  const used: EmailFontSpec[] = [];
+  const lower = html.toLowerCase();
+  for (const spec of EMAIL_FONTS) {
+    if (spec.category !== "google" || !spec.googleCssUrl) continue;
+    const escaped = spec.name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`font-family\\s*:[^;}{<>]*\\b${escaped}\\b`, "i");
+    if (re.test(lower) || new RegExp(`face\\s*=\\s*["']?[^"'>]*\\b${escaped}\\b`, "i").test(lower)) {
+      used.push(spec);
+    }
+  }
+  return used;
+}
+
+export function ensureWebFontsInHtml(html: string): string {
+  if (!html) return "";
+  const converted = convertLegacyFontTags(html);
+  const usedFonts = detectUsedGoogleFonts(converted);
+  if (usedFonts.length === 0) return converted;
+
+  const headCloseMatch = /<\/head\s*>/i.exec(converted);
+  const additions: string[] = [];
+
+  for (const font of usedFonts) {
+    const familyToken = `family=${encodeURIComponent(font.name).replace(/%20/g, "+")}`;
+    const hasLink = new RegExp(`<link[^>]+fonts\\.googleapis\\.com[^>]+${familyToken.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i").test(converted);
+    const hasImport = new RegExp(`@import[^>]+fonts\\.googleapis\\.com[^>]+${familyToken.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i").test(converted);
+    if (!hasLink && !hasImport) {
+      additions.push(
+        `<!--[if !mso]><!--><link rel="stylesheet" href="${font.googleCssUrl}"><style>@import url("${font.googleCssUrl}");</style><!--<![endif]-->`
+      );
+    } else if (!hasLink) {
+      additions.push(`<!--[if !mso]><!--><link rel="stylesheet" href="${font.googleCssUrl}"><!--<![endif]-->`);
+    } else if (!hasImport) {
+      additions.push(`<!--[if !mso]><!--><style>@import url("${font.googleCssUrl}");</style><!--<![endif]-->`);
+    }
+  }
+
+  if (!/mso-font-alt/i.test(converted)) {
+    const fallback = usedFonts[0].msoFallback || "Arial";
+    additions.push(`<!--[if mso]><style>td,div,p,span,a{mso-font-alt:${fallback};}</style><![endif]-->`);
+  }
+
+  if (additions.length === 0) return converted;
+  const block = `${additions.join("\n")}\n`;
+
+  if (headCloseMatch) {
+    return converted.slice(0, headCloseMatch.index) + block + converted.slice(headCloseMatch.index);
+  }
+
+  const firstFont = usedFonts[0];
+  return `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+${block}</head>
+<body style="margin:0;padding:0;font-family:${firstFont.stack};">
+${converted}
+</body>
+</html>`;
 }

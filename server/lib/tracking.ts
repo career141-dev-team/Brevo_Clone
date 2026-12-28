@@ -91,8 +91,19 @@ function shouldSkipTracking(url: string): boolean {
     url.includes("/api/download") ||
     url.includes("/uploads/") ||
     url.includes("r2.dev") ||
-    url.includes("r2.cloudflarestorage.com")
+    url.includes("r2.cloudflarestorage.com") ||
+    url.includes("fonts.googleapis.com") ||
+    url.includes("fonts.gstatic.com")
   );
+}
+
+/** Returns true if the match offset sits inside a <link ...> stylesheet/font tag (never a clickable link). */
+function isInsideLinkTag(html: string, matchOffset: number): boolean {
+  const lt = html.lastIndexOf("<", matchOffset);
+  if (lt < 0) return false;
+  const gt = html.indexOf(">", lt);
+  if (gt >= 0 && gt < matchOffset) return false;
+  return /^<link\b/i.test(html.slice(lt, lt + 6));
 }
 
 /** Collects every unique destination URL in an HTML template that injectTracking will rewrite. */
@@ -100,7 +111,8 @@ export function extractTrackableUrls(html: string): string[] {
   const urls = new Set<string>();
   for (const m of html.matchAll(HREF_RE)) {
     const url = m[2];
-    if (!shouldSkipTracking(url)) {
+    const offset = m.index ?? 0;
+    if (!shouldSkipTracking(url) && !isInsideLinkTag(html, offset)) {
       urls.add(url.replace(/&amp;/g, "&"));
     }
   }
@@ -132,8 +144,8 @@ export function injectTracking(
   const linkMap = opts?.linkMap;
   const contactId = opts?.contactId ?? null;
   // Single quotes and spaces around "=" are matched too: templates pasted or imported with href='...' sent untracked links.
-  const tracked = html.replace(HREF_RE, (match, _q: string, url: string) => {
-    if (shouldSkipTracking(url)) return match;
+  const tracked = html.replace(HREF_RE, (match, _q: string, url: string, offset: number) => {
+    if (shouldSkipTracking(url) || isInsideLinkTag(html, offset)) return match;
     // Attribute values are HTML-escaped (&amp;): the redirect must go to the real URL.
     const cleanUrl = url.replace(/&amp;/g, "&");
     const linkId = linkMap?.get(cleanUrl);
