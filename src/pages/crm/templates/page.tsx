@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
-import { FileText, Plus, MoreHorizontal, Loader2, Eye, Edit, Trash2, Code, FlaskConical } from "lucide-react";
+import { FileText, Plus, MoreHorizontal, Loader2, Eye, Edit, Trash2, Code, FlaskConical, Monitor, Smartphone } from "lucide-react";
 import { Button } from "@/components/ui/button.tsx";
 import { Card } from "@/components/ui/card.tsx";
 import { Input } from "@/components/ui/input.tsx";
@@ -55,6 +55,7 @@ export default function TemplatesPage() {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewHtml, setPreviewHtml] = useState("");
   const [previewName, setPreviewName] = useState("");
+  const [previewDevice, setPreviewDevice] = useState<"desktop" | "mobile">("desktop");
 
   // Delete Confirm State
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -131,6 +132,7 @@ export default function TemplatesPage() {
       const fullTemplate = await api.templates.get(template.id);
       setPreviewHtml(fullTemplate.contentHtml || "");
       setPreviewName(fullTemplate.name || "");
+      setPreviewDevice("desktop");
       setPreviewOpen(true);
     } catch (err: any) {
       toast.error("Failed to load template preview");
@@ -566,21 +568,44 @@ export default function TemplatesPage() {
 
       {/* HTML Sandboxed Preview Modal */}
       <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
-        <DialogContent className="sm:max-w-3xl h-[80vh] flex flex-col p-6">
-          <DialogHeader className="border-b pb-3">
+        <DialogContent className="w-[95vw] max-w-[1140px] sm:max-w-[1140px] h-[90vh] flex flex-col p-5 gap-3">
+          <DialogHeader className="border-b pb-3 flex flex-row items-center justify-between gap-4 pr-8">
             <DialogTitle className="text-base font-semibold truncate flex items-center gap-2">
-              <Eye className="size-4 text-primary" /> Preview: {previewName}
+              <Eye className="size-4 text-primary shrink-0" /> Preview: {previewName}
             </DialogTitle>
+            <div className="flex items-center bg-muted p-0.5 rounded-md border shrink-0">
+              <button
+                type="button"
+                onClick={() => setPreviewDevice("desktop")}
+                className={cn(
+                  "px-2.5 py-1 text-xs rounded-sm flex items-center gap-1.5 cursor-pointer",
+                  previewDevice === "desktop" ? "bg-background shadow-xs font-semibold" : "text-muted-foreground"
+                )}
+              >
+                <Monitor className="size-3.5" /> Desktop
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewDevice("mobile")}
+                className={cn(
+                  "px-2.5 py-1 text-xs rounded-sm flex items-center gap-1.5 cursor-pointer",
+                  previewDevice === "mobile" ? "bg-background shadow-xs font-semibold" : "text-muted-foreground"
+                )}
+              >
+                <Smartphone className="size-3.5" /> Mobile (390px)
+              </button>
+            </div>
           </DialogHeader>
-          <div className="flex-1 border bg-white rounded-md overflow-hidden relative mt-4">
+          <div className="flex-1 border bg-muted/40 rounded-md overflow-auto p-3 flex justify-center min-h-0">
             <iframe
               title="Template Preview"
-              srcDoc={previewHtml ? `${safePreviewHtml(previewHtml)}<style>body { overflow-x: hidden !important; }</style>` : ""}
+              srcDoc={previewHtml ? safePreviewHtml(previewHtml) : ""}
               sandbox="allow-same-origin"
-              className="w-full h-full border-none bg-white"
+              className="h-full border rounded bg-white shadow-sm transition-all duration-150 shrink-0"
+              style={{ width: previewDevice === "mobile" ? "390px" : "100%" }}
             />
           </div>
-          <div className="flex justify-end pt-3 border-t mt-4">
+          <div className="flex justify-end pt-3 border-t">
             <Button size="sm" onClick={() => setPreviewOpen(false)}>Close Preview</Button>
           </div>
         </DialogContent>
