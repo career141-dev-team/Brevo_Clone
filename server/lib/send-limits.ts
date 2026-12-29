@@ -24,10 +24,49 @@ export function reputationProblem(c: { sent: number; bounced: number; complained
   return null;
 }
 
+/**
+ * Optional, time-limited override for the rolling 24h bounce pause on specific campaigns.
+ * Never disables the spam-complaint brake or bounce suppression of already-bounced contacts,
+ * and still stops if fresh sends during the override exceed 4% bounced (>= 200 sent).
+ */
+export function bounceOverrideWindow(
+  campaignId: number | undefined,
+  now = new Date(),
+  env: Record<string, string | undefined> = process.env,
+): { since: Date; until: Date } | null {
+  if (!campaignId) return null;
+  const ids = (env.BOUNCE_OVERRIDE_CAMPAIGN_IDS ?? "")
+    .split(",")
+    .map((s) => Number(s.trim()))
+    .filter((n) => Number.isInteger(n) && n > 0);
+  if (!ids.includes(campaignId)) return null;
+  const untilMs = Date.parse(env.BOUNCE_OVERRIDE_UNTIL ?? "");
+  if (!Number.isFinite(untilMs) || now.getTime() >= untilMs) return null;
+  const sinceMs = Date.parse(env.BOUNCE_OVERRIDE_SINCE ?? "");
+  return {
+    since: Number.isFinite(sinceMs) ? new Date(sinceMs) : now,
+    until: new Date(untilMs),
+  };
+}
+
 /** The last 24 hours across all campaigns, as SES judges the account and not one campaign. */
-export async function reputationAlarm(now = new Date()): Promise<string | null> {
+export async function reputationAlarm(now = new Date(), campaignId?: number): Promise<string | null> {
   const since = new Date(now.getTime() - 86_400_000);
-  const count = (eventType: "sent" | "bounced" | "complained") => prisma.emailEvent.count({ where: { eventType, timestamp: { gte: since } } });
+  const count = (eventType: "sent" | "bounced" | "complained", from = since) =>
+    prisma.emailEvent.count({ where: { eventType, timestamp: { gte: from } } });
+  const override = bounceOverrideWindow(campaignId, now);
+  if (override) {
+    const [sent24h, complained24h, sentFresh, bouncedFresh] = await Promise.all([
+      count("sent"),
+      count("complained"),
+      count("sent", override.since),
+      count("bounced", override.since),
+    ]);
+    return (
+      reputationProblem({ sent: sent24h, bounced: 0, complained: complained24h }) ??
+      reputationProblem({ sent: sentFresh, bounced: bouncedFresh, complained: 0 })
+    );
+  }
   const [sent, bounced, complained] = await Promise.all([count("sent"), count("bounced"), count("complained")]);
   return reputationProblem({ sent, bounced, complained });
 }

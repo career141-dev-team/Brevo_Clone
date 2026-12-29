@@ -26,3 +26,22 @@ test("finish time: within today's room, and spread over days past it", async () 
   // Exactly one more day's worth: finishes on the first resumed day.
   assert.deepEqual(estimateFinish({ queued: 10000, rate: 10, room: 0, perDay: 10000, resumesInSeconds: 60 }), { finishInSeconds: 60 + 1000, resumesInSeconds: 60 });
 });
+
+test("bounceOverrideWindow honors campaign id and expiry strictly", async () => {
+  const { bounceOverrideWindow } = await import("./send-limits.js");
+  const env = {
+    BOUNCE_OVERRIDE_CAMPAIGN_IDS: "660001, 700002",
+    BOUNCE_OVERRIDE_SINCE: "2026-12-29T12:07:00Z",
+    BOUNCE_OVERRIDE_UNTIL: "2026-12-29T16:07:00Z",
+  };
+  const during = new Date("2026-12-29T12:30:00Z");
+  const after = new Date("2026-12-29T16:07:00Z");
+  assert.deepEqual(bounceOverrideWindow(660001, during, env), {
+    since: new Date("2026-12-29T12:07:00Z"),
+    until: new Date("2026-12-29T16:07:00Z"),
+  });
+  assert.equal(bounceOverrideWindow(999999, during, env), null);
+  assert.equal(bounceOverrideWindow(660001, after, env), null);
+  assert.equal(bounceOverrideWindow(660001, during, {}), null);
+  assert.equal(bounceOverrideWindow(undefined, during, env), null);
+});

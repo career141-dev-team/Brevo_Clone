@@ -573,7 +573,7 @@ router.get("/api/campaigns/:id/progress", async (req, res) => {
     if (campaign.status === "paused") {
       if (stopReason?.error) pauseReason = `AWS stopped the send: ${stopReason.error}. Fix it in AWS, then press Resume.`;
       else if (counts.queued + counts.sent === 0 && campaign.scheduledAt) pauseReason = "The scheduled send couldn't start. Open the campaign and press Send to see why.";
-      else pauseReason = (await reputationAlarm())
+      else pauseReason = (await reputationAlarm(new Date(), campaign.id))
         ?? ((await sendPlan()).monthlyLeft === 0 ? "This month's send limit is used up. Press Resume after the 1st." : "Paused by a person. Press Resume to continue.");
     }
     const wait = campaign.status === "sending" ? currentWait(campaignId) : null;

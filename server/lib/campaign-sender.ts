@@ -628,7 +628,7 @@ async function processCampaign(campaignId: number) {
     });
     if (page.length === 0) break;
 
-    const alarm = await reputationAlarm();
+    const alarm = await reputationAlarm(new Date(), campaignId);
     if (alarm) {
       console.error(`[SEND][Campaign ${campaignId}] ${alarm}`);
       await prisma.campaign.update({ where: { id: campaignId }, data: { status: "paused" } });
