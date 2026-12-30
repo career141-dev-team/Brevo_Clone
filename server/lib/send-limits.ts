@@ -52,8 +52,20 @@ export function bounceOverrideWindow(
 /** The last 24 hours across all campaigns, as SES judges the account and not one campaign. */
 export async function reputationAlarm(now = new Date(), campaignId?: number): Promise<string | null> {
   const since = new Date(now.getTime() - 86_400_000);
+  // AWS SES excludes pre-delivery suppressions (Auto Validation's EmailValidationSuppressed and
+  // account suppression list bounces) from Reputation.BounceRate; we mark those contacts bounced
+  // permanently in the DB, but don't count them as live delivery bounces against our 4% brake.
   const count = (eventType: "sent" | "bounced" | "complained", from = since) =>
-    prisma.emailEvent.count({ where: { eventType, timestamp: { gte: from } } });
+    prisma.emailEvent.count({
+      where:
+        eventType === "bounced"
+          ? {
+              eventType,
+              timestamp: { gte: from },
+              OR: [{ userAgent: null }, { NOT: { userAgent: { startsWith: "suppressed:" } } }],
+            }
+          : { eventType, timestamp: { gte: from } },
+    });
   const override = bounceOverrideWindow(campaignId, now);
   if (override) {
     const [sent24h, complained24h, sentFresh, bouncedFresh] = await Promise.all([

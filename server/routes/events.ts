@@ -86,8 +86,18 @@ router.post(
       }
 
       if (type === "Bounce" && msg.bounce?.bounceType === "Permanent") {
+        const subType = String(msg.bounce?.bounceSubType || "");
+        const isPreSuppressed =
+          subType === "EmailValidationSuppressed" ||
+          subType === "OnAccountSuppressionList" ||
+          subType === "Suppressed";
         await prisma.contact.updateMany({ where: { email }, data: { status: "bounced" } });
-        await recordEvent(email, campaignId, "bounced");
+        await recordEvent(
+          email,
+          campaignId,
+          "bounced",
+          isPreSuppressed ? { userAgent: `suppressed:${subType.slice(0, 60)}` } : undefined,
+        );
       } else if (type === "Bounce") {
         // Soft (Transient/Undetermined) bounce: log under "delayed" so analytics sees it without needing a schema
         // migration, and promote to permanent "bounced" once an address soft-bounces 3 times across sends.
