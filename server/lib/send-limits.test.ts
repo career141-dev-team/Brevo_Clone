@@ -44,4 +44,9 @@ test("bounceOverrideWindow honors campaign id and expiry strictly", async () => 
   assert.equal(bounceOverrideWindow(660001, after, env), null);
   assert.equal(bounceOverrideWindow(660001, during, {}), null);
   assert.equal(bounceOverrideWindow(undefined, during, env), null);
+  assert.deepEqual(bounceOverrideWindow(undefined, during, { ...env, BOUNCE_OVERRIDE_CAMPAIGN_IDS: "*" }), {
+    since: new Date("2026-12-29T12:07:00Z"),
+    until: new Date("2026-12-29T16:07:00Z"),
+  });
+  assert.equal(bounceOverrideWindow(999999, after, { ...env, BOUNCE_OVERRIDE_CAMPAIGN_IDS: "*" }), null);
 });

@@ -34,12 +34,16 @@ export function bounceOverrideWindow(
   now = new Date(),
   env: Record<string, string | undefined> = process.env,
 ): { since: Date; until: Date } | null {
-  if (!campaignId) return null;
-  const ids = (env.BOUNCE_OVERRIDE_CAMPAIGN_IDS ?? "")
-    .split(",")
-    .map((s) => Number(s.trim()))
-    .filter((n) => Number.isInteger(n) && n > 0);
-  if (!ids.includes(campaignId)) return null;
+  const raw = (env.BOUNCE_OVERRIDE_CAMPAIGN_IDS ?? "").trim();
+  if (!raw) return null;
+  if (raw !== "*") {
+    if (!campaignId) return null;
+    const ids = raw
+      .split(",")
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0);
+    if (!ids.includes(campaignId)) return null;
+  }
   const untilMs = Date.parse(env.BOUNCE_OVERRIDE_UNTIL ?? "");
   if (!Number.isFinite(untilMs) || now.getTime() >= untilMs) return null;
   const sinceMs = Date.parse(env.BOUNCE_OVERRIDE_SINCE ?? "");
