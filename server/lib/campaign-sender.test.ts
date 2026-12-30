@@ -101,7 +101,7 @@ let cur: ReturnType<typeof setup>;
 const proxy = (pick: (s: ReturnType<typeof setup>) => any) => new Proxy({}, { get: (_t, k) => pick(cur)[k] });
 mock.module("../prisma.js", { exports: { prisma: proxy((s) => s.prisma) } });
 mock.module("./ses.js", { exports: { sesClient: proxy((s) => s.sesClient), sesv2Client: proxy((s) => s.sesv2Client) } });
-const { runCampaign, dispatchCampaign, isRunning, personalize, takeSendSlot } = await import("./campaign-sender.js");
+const { runCampaign, dispatchCampaign, isRunning, personalize, takeSendSlot, effectiveSendRate } = await import("./campaign-sender.js");
 const { reputationProblem } = await import("./send-limits.js");
 const { listUsage } = await import("./list-usage.js");
 const { setMxResolverForTests } = await import("./email-hygiene.js");
@@ -459,4 +459,14 @@ test("dispatch skips typo domains, system roles, and dead-MX domains before queu
     ["old@dead.invalid", "hygiene:dead_domain_no_mx"],
     ["typo@gamil.com", "hygiene:typo_domain"],
   ]);
+});
+
+test("effectiveSendRate caps SES speed via MAX_SEND_RATE without exceeding SES quota", () => {
+  assert.equal(effectiveSendRate(14, {}), 12);
+  assert.equal(effectiveSendRate(14, { MAX_SEND_RATE: "2" }), 2);
+  assert.equal(effectiveSendRate(14, { MAX_SEND_RATE: "0" }), 12);
+  assert.equal(effectiveSendRate(14, { MAX_SEND_RATE: "50" }), 12);
+  assert.equal(effectiveSendRate(14, { MAX_SEND_RATE: "abc" }), 12);
+  assert.equal(effectiveSendRate(null, { MAX_SEND_RATE: "3" }), 3);
+  assert.equal(effectiveSendRate(null, {}), 10);
 });

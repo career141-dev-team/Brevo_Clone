@@ -176,12 +176,21 @@ async function sendBudget(): Promise<{ budget: number | null; monthFull: boolean
   return { budget: caps.length > 0 ? Math.min(...caps) : null, monthFull: own.monthly === 0, dailyLeft: own.daily };
 }
 
+export function effectiveSendRate(sesMaxRate: number | null | undefined, env: Record<string, string | undefined> = process.env): number {
+  const sesRate = sesMaxRate != null ? Math.max(1, Math.min(100, Math.floor(sesMaxRate * 0.9))) : 10;
+  const raw = (env.MAX_SEND_RATE ?? "").trim();
+  if (!raw) return sesRate;
+  const cap = Number(raw);
+  if (!Number.isInteger(cap) || cap <= 0) return sesRate;
+  return Math.min(sesRate, cap);
+}
+
 async function sendRate(): Promise<number> {
   try {
     const q = await sesClient.send(new GetSendQuotaCommand({}));
-    return Math.max(1, Math.min(100, Math.floor((q.MaxSendRate ?? 14) * 0.9)));
+    return effectiveSendRate(q.MaxSendRate ?? 14);
   } catch {
-    return 10;
+    return effectiveSendRate(null);
   }
 }
 
@@ -208,7 +217,7 @@ export async function sendPlan(): Promise<SendPlan> {
   const sesDay = q && q.Max24HourSend !== undefined && q.Max24HourSend > 0 ? q.Max24HourSend : null;
   const sesLeft = sesDay === null ? null : Math.max(0, sesDay - (q?.SentLast24Hours ?? 0));
   const plan: SendPlan = {
-    rate: q ? Math.max(1, Math.min(100, Math.floor((q.MaxSendRate ?? 14) * 0.9))) : 10, // as sendRate()
+    rate: effectiveSendRate(q ? (q.MaxSendRate ?? 14) : null), // as sendRate()
     room: least(sesLeft, own.daily),
     perDay: least(sesDay, DAILY_SEND_LIMIT > 0 ? DAILY_SEND_LIMIT : null),
     monthlyLeft: own.monthly,
