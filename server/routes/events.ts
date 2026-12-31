@@ -113,6 +113,17 @@ router.post(
       } else if (type === "Complaint") {
         await prisma.contact.updateMany({ where: { email }, data: { status: "complained" } });
         await recordEvent(email, campaignId, "complained");
+      } else if (type === "DeliveryDelay") {
+        const rec = msg.deliveryDelay?.delayedRecipients?.[0];
+        const reason = [msg.deliveryDelay?.delayType, rec?.status, rec?.diagnosticCode]
+          .filter((v) => typeof v === "string" && v.trim())
+          .join(" | ")
+          .slice(0, 480);
+        const inserted = await recordEvent(email, campaignId, "delayed", reason ? { userAgent: `delay:${reason}`.slice(0, 500) } : undefined);
+        if (inserted && reason) {
+          const dom = email.split("@")[1] ?? "?";
+          console.warn(`[SES][DeliveryDelay] campaign=${campaignId ?? "-"} domain=${dom} ${reason}`);
+        }
       } else if (SNS_SIMPLE_EVENTS[type]) {
         await recordEvent(email, campaignId, SNS_SIMPLE_EVENTS[type]);
       }
