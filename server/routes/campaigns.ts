@@ -1014,7 +1014,6 @@ router.post("/api/templates/send-test-batch", async (req, res) => {
                 { Name: "List-Unsubscribe", Value: `<${unsubUrl}>` },
                 { Name: "List-Unsubscribe-Post", Value: "List-Unsubscribe=One-Click" },
                 { Name: "Precedence", Value: "bulk" },
-                { Name: "Auto-Submitted", Value: "auto-generated" },
               ],
             },
           },

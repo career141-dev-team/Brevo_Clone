@@ -528,7 +528,6 @@ function buildEmailHeaders(campaignId: number, unsubUrl: string) {
     // Required by Google Postmaster Tools for per-campaign spam-rate reporting.
     { Name: "Feedback-ID", Value: `${campaignId}:campaign:career141:ses` },
     { Name: "Precedence", Value: "bulk" },
-    { Name: "Auto-Submitted", Value: "auto-generated" },
   ];
 }
 

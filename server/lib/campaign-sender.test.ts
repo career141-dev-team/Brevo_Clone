@@ -427,7 +427,7 @@ test("a list is reported as in use by every unfinished campaign that audiences o
   assert.deepEqual(await listUsage(99), []);
 });
 
-test("sends Feedback-ID, Precedence: bulk, Auto-Submitted headers and compact /api/track/c short links", async () => {
+test("sends Feedback-ID, Precedence: bulk headers (no Auto-Submitted) and compact /api/track/c short links", async () => {
   const s = setup(["a@x.com"]);
   s.campaign.templateHtml = '<body>Static newsletter <a href="https://career141.com/jobs/1">Apply</a></body>';
   cur = s;
@@ -436,7 +436,7 @@ test("sends Feedback-ID, Precedence: bulk, Auto-Submitted headers and compact /a
   const hdrs = Object.fromEntries(s.sent[0].headers.map((h) => [h.Name, h.Value]));
   assert.equal(hdrs["Feedback-ID"], "1:campaign:career141:ses");
   assert.equal(hdrs["Precedence"], "bulk");
-  assert.equal(hdrs["Auto-Submitted"], "auto-generated");
+  assert.equal(hdrs["Auto-Submitted"], undefined);
   assert.equal(hdrs["List-Unsubscribe-Post"], "List-Unsubscribe=One-Click");
   assert.match(s.sent[0].html, /\/api\/track\/c\//);
   assert.doesNotMatch(s.sent[0].html, /display\s*:\s*none/i);
